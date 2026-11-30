@@ -4,3 +4,4 @@ __pycache__/
 local_data/
 *.json.key
 service-account*.json
+dist/
