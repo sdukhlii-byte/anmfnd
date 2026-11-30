@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+local_data/
+*.json.key
+service-account*.json
