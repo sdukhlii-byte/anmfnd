@@ -24,7 +24,10 @@ const APIFY = 'https://api.apify.com/v2';
 const T = {
   ANOM: '🚨 Аномалии', GITHUB: '🐙 GitHub', SUMMARY: '📊 Сводка', DONORS: '👥 Доноры',
   QUERIES: '📝 Запросы', PARAMS: '⚙️ Параметры', SPOSTS: '🗂 База поиска', LOG: '🧾 Лог',
+  CHANNELS: '📤 Каналы', QUEUE: '🗓 Публикации',
 };
+const POSTIZ = 'https://api.postiz.com/public/v1';
+const QSTAT = {TODO: '▶ к отправке', SENT: '✅ в Postiz', ERR: '❌ ошибка'};
 const PT = {
   youtube: '▶️ YouTube', tiktok: '🎵 TikTok', instagram: '📸 Instagram', twitter: '𝕏 X',
   reddit: '👽 Reddit', threads: '🧵 Threads',
@@ -63,6 +66,12 @@ const COLS = {
     ['Просмотры', 95, 'num'], ['Лайки', 80, 'num'], ['Комментарии', 95, 'num'],
     ['Репосты', 80, 'num'], ['Подписчики', 95, 'num'], ['Просмотров/час', 95, 'num'],
     ['Скор', 70, 'score']],
+  [T.CHANNELS]: [['ID', 120, ''], ['Название', 170, ''], ['Площадка', 95, ''],
+    ['Профиль', 150, ''], ['Отключён', 80, ''], ['Гео', 60, ''], ['Маска', 160, ''],
+    ['Активно', 70, 'check'], ['Заметка', 260, 'text']],
+  [T.QUEUE]: [['Создано', 125, 'date'], ['Когда', 125, 'date'], ['Канал ID', 120, ''],
+    ['Канал', 150, ''], ['Гео', 55, ''], ['Текст (посты треда через строку ---)', 420, 'text'],
+    ['Статус', 120, ''], ['Postiz ID', 140, ''], ['Ответ', 300, 'text'], ['Источник', 220, '']],
   [T.LOG]: [['Время', 135, 'date'], ['Режим', 80, ''], ['Соцсеть', 85, ''],
     ['Объект', 260, ''], ['Собрано', 75, 'num'], ['Новых', 70, 'num'], ['Хитов', 70, 'num'],
     ['Стоимость, $', 90, ''], ['Статус', 360, 'text']],
@@ -72,11 +81,12 @@ const isFeed_ = tab => tab === T.ANOM || tab === T.GITHUB ||
 const cols_ = tab => (isFeed_(tab) ? FEED : COLS[tab]);
 
 const TAB_ORDER = [T.ANOM, PT.youtube, PT.tiktok, PT.instagram, PT.twitter, PT.reddit, T.GITHUB,
-  T.SUMMARY, T.DONORS, T.QUERIES, T.PARAMS, T.SPOSTS, T.LOG];
+  T.QUEUE, T.CHANNELS, T.SUMMARY, T.DONORS, T.QUERIES, T.PARAMS, T.SPOSTS, T.LOG];
 const TAB_COLORS = {[T.ANOM]: '#f26b43', [PT.youtube]: '#ff0000', [PT.tiktok]: '#25f4ee',
   [PT.instagram]: '#e1306c', [PT.twitter]: '#000000', [PT.reddit]: '#ff4500',
   [PT.threads]: '#555555', [T.GITHUB]: '#6e5494', [T.SUMMARY]: '#4d99f2',
-  [T.DONORS]: '#73bf66', [T.QUERIES]: '#9e80d9', [T.PARAMS]: '#8c8c8c'};
+  [T.DONORS]: '#73bf66', [T.QUERIES]: '#9e80d9', [T.PARAMS]: '#8c8c8c',
+  [T.QUEUE]: '#22a06b', [T.CHANNELS]: '#22a06b'};
 
 const DEFAULT_PARAMS = [
   ['monthly_budget_usd', 17, 'Потолок трат Apify за расчётный месяц, $ (берётся из аккаунта Apify). Тариф Starter = $19'],
@@ -108,6 +118,8 @@ const DEFAULT_PARAMS = [
   ['anomaly_x_followers', 10, 'Поиск: аномалия, если просмотров в N раз больше подписчиков автора'],
   ['history_rows', 3000, 'Поиск: сколько последних постов учитывать в медиане'],
   ['rotation_cursor', 0, 'Служебное: с какого поискового задания продолжить'],
+  ['postiz_mode', 'draft', 'Postiz: draft — класть черновиками (проверка), schedule — ставить в расписание на время «Когда»'],
+  ['postiz_max_per_run', 20, 'Postiz: сколько публикаций отправлять за один запуск (лимит API ~90 в час)'],
 ];
 
 const DEFAULT_QUERIES = [
@@ -314,6 +326,10 @@ function onOpen() {
     .addItem('📊 Обновить сводку', 'refreshSummary')
     .addSeparator()
     .addItem('🔑 Сменить ключ Apify', 'askToken')
+    .addSeparator()
+    .addItem('📤 Postiz: ключ', 'askPostizKey')
+    .addItem('📤 Postiz: загрузить каналы', 'postizChannels')
+    .addItem('📤 Postiz: отправить очередь', 'postizSendQueue')
     .addItem('🧹 Очистить очередь', 'clearQueue')
     .addToUi();
 }
@@ -733,7 +749,10 @@ function tick() {
   const started = Date.now();
   try {
     const st = state_();
-    if (!st.queue.length && !st.running.length && !st.finalize) return;
+    if (!st.queue.length && !st.running.length && !st.finalize) {
+      try { postizSendQueue_(); } catch (e) { /* залогируется при ручном запуске */ }
+      return;
+    }
     const still = [];
     for (const r of st.running) {
       if (Date.now() - started > 4 * 60 * 1000) { still.push(r); continue; }
@@ -758,6 +777,9 @@ function tick() {
         log_([[new Date(), job.mode, P[job.platform].name, jobLabel_(job), 0, 0, 0, 0,
           'ошибка запуска: ' + String(e.message || e).slice(0, 300)]]);
       }
+    }
+    try { postizSendQueue_(); } catch (e) {
+      log_([[new Date(), 'postiz', '', '', 0, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
     }
     const done = !st.queue.length && !st.running.length && st.finalize;
     if (done) st.finalize = false;
@@ -1179,4 +1201,123 @@ function refreshSummary() {
   sh.getRange(2, 1, out.length, 5).setValues(out.map(r => r.map(safe_)));
   sh.getRange(2, 2).setNumberFormat('yyyy-mm-dd hh:mm');
   bold.forEach(r => sh.getRange(r, 1, 1, 5).setFontWeight('bold').setBackground('#eef2ff'));
+}
+
+// ===================== POSTIZ =====================
+function askPostizKey() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('Ключ Postiz', 'Postiz → Settings → Developers → Public API', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() === ui.Button.OK && r.getResponseText().trim()) {
+    PropertiesService.getScriptProperties().setProperty('POSTIZ_KEY', r.getResponseText().trim());
+    postizChannels();
+  }
+}
+
+function postiz_(method, path, payload) {
+  const key = PropertiesService.getScriptProperties().getProperty('POSTIZ_KEY');
+  if (!key) throw new Error('Нет ключа Postiz: меню «🔥 Аномалии» → «📤 Postiz: ключ»');
+  // Postiz ждёт ключ в Authorization как есть, без «Bearer»
+  const opt = {method: method, muteHttpExceptions: true, headers: {Authorization: key}};
+  if (payload) { opt.contentType = 'application/json'; opt.payload = JSON.stringify(payload); }
+  const r = UrlFetchApp.fetch(POSTIZ + path, opt);
+  const code = r.getResponseCode();
+  const body = r.getContentText();
+  if (code >= 400) throw new Error('Postiz ' + code + ': ' + body.slice(0, 300));
+  return body ? JSON.parse(body) : {};
+}
+
+/** Загрузить подключённые в Postiz каналы во вкладку «Каналы» (гео и маску вы заполняете сами). */
+function postizChannels() {
+  ensureStructure_();
+  const list = postiz_('get', '/integrations');
+  const items = Array.isArray(list) ? list : (list.integrations || []);
+  const sh = sheet_(T.CHANNELS);
+  const db = rows_(T.CHANNELS);
+  const byId = {};
+  db.forEach(r => { byId[String(r[0])] = r; });
+  const added = [];
+  items.forEach(it => {
+    const id = String(it.id);
+    let row = byId[id];
+    if (!row) { row = ['', '', '', '', '', '', '', true, '']; added.push(row); byId[id] = row; }
+    row[0] = id;
+    row[1] = it.name || '';
+    row[2] = it.identifier || it.providerIdentifier || '';
+    row[3] = it.profile || it.username || '';
+    row[4] = it.disabled ? 'да' : '';
+  });
+  rewriteRows_(sh, db);
+  writeRows_(sh, added);
+  log_([[new Date(), 'postiz', '', 'каналы', items.length, added.length, 0, 0,
+    'ок: каналов в Postiz ' + items.length + ', новых ' + added.length]]);
+  try {
+    SpreadsheetApp.getUi().alert('Postiz подключён: каналов ' + items.length +
+      '. Во вкладке «📤 Каналы» проставьте Гео (TR, DACH, ES, BR) и маску для каждого.');
+  } catch (e) { /* не из таблицы */ }
+}
+
+function postizSendQueue() {
+  ensureStructure_();
+  const n = postizSendQueue_(true);
+  try { SpreadsheetApp.getUi().alert('Отправлено в Postiz: ' + n); } catch (e) { /* */ }
+}
+
+// Незаполненные места: [что-то], XX, многоточие-заглушка, «вставь»
+const PLACEHOLDER_RE = /\[[^\]\n]{1,40}\]|\bXX+\b|…\s*$|вставь|TODO/im;
+
+/** Отправить строки «▶ к отправке» из «🗓 Публикации». Возвращает число отправленных. */
+function postizSendQueue_(manual) {
+  const sh = sheet_(T.QUEUE);
+  if (!sh) return 0;
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('POSTIZ_KEY')) return 0;
+  const p = params_();
+  const rows = rows_(T.QUEUE);
+  const C = name => ci_(T.QUEUE, name);
+  const channels = {};
+  rows_(T.CHANNELS).forEach(r => { channels[String(r[0])] = r; });
+  const now = new Date();
+  let sent = 0;
+  const changed = {};
+  for (let i = 0; i < rows.length && sent < p.postiz_max_per_run; i++) {
+    const r = rows[i];
+    if (String(r[C('Статус')]).trim() !== QSTAT.TODO) continue;
+    const fail = msg => { r[C('Статус')] = QSTAT.ERR; r[C('Ответ')] = msg; changed[i] = r; };
+    const ch = channels[String(r[C('Канал ID')]).trim()];
+    if (!ch) { fail('нет такого канала во вкладке «📤 Каналы»'); continue; }
+    if (ch[4] === 'да' || ch[7] === false) { fail('канал отключён'); continue; }
+    const parts = String(r[C('Текст (посты треда через строку ---)')]).split(/\n\s*---\s*\n/)
+      .map(t => t.trim()).filter(Boolean);
+    if (!parts.length) { fail('пустой текст'); continue; }
+    if (parts.some(t => PLACEHOLDER_RE.test(t))) { fail('в тексте плейсхолдер — не отправлено'); continue; }
+    const when = r[C('Когда')] instanceof Date ? r[C('Когда')] : now;
+    const body = {
+      type: p.postiz_mode === 'schedule' ? (when > now ? 'schedule' : 'now') : 'draft',
+      date: (when > now ? when : new Date(now.getTime() + 5 * 60e3)).toISOString(),
+      shortLink: false,
+      tags: [],
+      posts: [{
+        integration: {id: String(ch[0])},
+        value: parts.map(t => ({content: t, image: []})),
+        settings: {__type: String(ch[2] || '').toLowerCase()},
+      }],
+    };
+    try {
+      const res = postiz_('post', '/posts', body);
+      const first = Array.isArray(res) ? res[0] : res;
+      r[C('Статус')] = QSTAT.SENT;
+      r[C('Postiz ID')] = String((first && (first.postId || first.id || first.group)) || '');
+      r[C('Ответ')] = body.type + ' · ' + JSON.stringify(res).slice(0, 250);
+      sent++;
+    } catch (e) {
+      fail(String(e.message || e).slice(0, 300));
+    }
+    changed[i] = r;
+  }
+  Object.keys(changed).forEach(i => {
+    sh.getRange(Number(i) + 2, 1, 1, COLS[T.QUEUE].length).setValues([changed[i].map(safe_)]);
+  });
+  if (sent || manual) log_([[now, 'postiz', '', 'очередь', Object.keys(changed).length, sent, 0, 0,
+    'отправлено ' + sent + ' (' + p.postiz_mode + ')']]);
+  return sent;
 }
