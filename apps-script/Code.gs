@@ -1066,6 +1066,7 @@ function runGithub_(p) {
   const hits = [];
   let got = 0;
   let spam = 0;
+  let slow = 0;
   const errors = [];
   qs.forEach(q => {
     let res;
@@ -1080,17 +1081,18 @@ function runGithub_(p) {
       got++;
       if (githubSpam_(repo, p)) { spam++; return; }
       const id = String(repo.id);
+      const created = new Date(repo.created_at);
+      const stars = repo.stargazers_count || 0;
+      const perDay = stars / Math.max((now - created) / 864e5, 0.5);
+      const x = perDay / p.github_stars_per_day;
       let row = index[id];
       if (!row) {
+        if (x < 0.5) { slow++; return; }  // во вкладку попадает только то, что растёт
         row = emptyFeedRow_();
         row[F['суть (RU)']] = ru_(repo.description, p.translate);
         index[id] = row;
         added.push(row);
       }
-      const created = new Date(repo.created_at);
-      const stars = repo.stargazers_count || 0;
-      const perDay = stars / Math.max((now - created) / 864e5, 0.5);
-      const x = perDay / p.github_stars_per_day;
       row[F['дата']] = created;
       row[F['площадка']] = 'GitHub';
       row[F['донор']] = (repo.owner || {}).login || '';
@@ -1117,7 +1119,8 @@ function runGithub_(p) {
   pushAnomalies_(hits);
   log_([[now, 'github', 'GitHub', qs.join(', ').slice(0, 200), got, added.length, hits.length, 0,
     (errors.length ? 'ошибки: ' + errors.join('; ').slice(0, 250) : 'ок') +
-    (spam ? '; отсеяно накрученных/пустых: ' + spam : '')]]);
+    (spam ? '; отсеяно накрученных/пустых: ' + spam : '') +
+    (slow ? '; без роста (не записаны): ' + slow : '')]]);
 }
 
 // ===================== СВОДКА =====================
