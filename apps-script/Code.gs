@@ -1,62 +1,62 @@
 /**
- * Поиск аномалий и хитов доноров в соцсетях → Google Таблица.
+ * Хиты доноров и аномалии в соцсетях → Google Таблица.
  *
  * Как поставить:
  *   1. В таблице: Расширения → Apps Script. Вставьте этот файл вместо Code.gs, сохраните.
- *   2. Обновите таблицу. Появится меню «🔥 Аномалии» → «⚙️ Первичная настройка».
+ *   2. Обновите таблицу. Меню «🔥 Аномалии» → «⚙️ Первичная настройка».
  *      Скрипт спросит ключ Apify, создаст листы и поставит расписание.
  *
  * Как работает:
  *   - каждый день в DAILY_HOUR скрипт планирует задания на дневной бюджет
- *     (доноры, которых дольше всего не проверяли, плюс порция поисковых запросов);
+ *     (доноры, которых дольше всего не проверяли, + порция поисковых запросов)
+ *     и сразу обновляет GitHub;
  *   - триггер раз в 10 минут запускает задания в Apify и забирает готовые результаты
- *     (так мы обходим лимит Apps Script в 6 минут на запуск).
+ *     (так обходим лимит Apps Script в 6 минут на запуск).
  */
 
 // ===================== НАСТРОЙКИ =====================
 const SPREADSHEET_ID = '1g2blA1mpksKtV8_VIEWc6tx4kcnvrC-Yw1qgNFry59U'; // для отдельного проекта
 const DAILY_HOUR = 9;      // час запуска (часовой пояс проекта: Настройки проекта)
-const MAX_RUNNING = 2;     // одновременных запусков в Apify (на бесплатном тарифе мало памяти)
+const MAX_RUNNING = 4;     // одновременных запусков в Apify
 const APIFY = 'https://api.apify.com/v2';
 
 // ===================== ЛИСТЫ =====================
 const T = {
-  HITS: '🔥 Хиты доноров', ANOM: '🔎 Аномалии поиска', SUMMARY: '📊 Сводка',
-  DONORS: '👥 Доноры', QUERIES: '📝 Запросы', PARAMS: '⚙️ Параметры',
-  DPOSTS: '🗂 Посты доноров', SPOSTS: '🗂 Посты поиска', LOG: '🧾 Лог',
+  ANOM: '🚨 Аномалии', GITHUB: '🐙 GitHub', SUMMARY: '📊 Сводка', DONORS: '👥 Доноры',
+  QUERIES: '📝 Запросы', PARAMS: '⚙️ Параметры', SPOSTS: '🗂 База поиска', LOG: '🧾 Лог',
 };
+const PT = {
+  youtube: '▶️ YouTube', tiktok: '🎵 TikTok', instagram: '📸 Instagram', twitter: '𝕏 X',
+  reddit: '👽 Reddit', threads: '🧵 Threads',
+};
+const SIG = {HIT: '🚀 ЗАЛЕТЕЛО', ANOM: '🔥 АНОМАЛИЯ', UP: '📈 выше нормы'};
 const STATUSES = ['🆕 Новое', '🛠 В работу', '✅ Сделано', '⏭ Пропуск'];
 const STATUS_COLORS = ['#dbeafe', '#fef3c7', '#d1fae5', '#e5e7eb'];
 const PLATFORM_KEYS = ['tiktok', 'instagram', 'youtube', 'twitter', 'reddit', 'threads'];
 
+// Лента: общий формат для «Аномалий», вкладок площадок и GitHub.
 // [заголовок, ширина, тип]: text (обрезать), num (1 234), score (цветная шкала),
 // status (выпадающий статус), platform (выпадающий список), check (галочка), date
+const FEED = [['дата', 120, 'date'], ['площадка', 85, ''], ['донор', 150, ''], ['гео', 55, ''],
+  ['тематика', 115, ''], ['заголовок', 300, 'text'], ['ссылка', 220, ''], ['метрика', 210, ''],
+  ['сигнал', 125, ''], ['суть (RU)', 380, 'text'], ['статус', 120, 'status'],
+  ['заметка', 220, 'text'], ['× нормы', 70, 'score'],
+  // технические колонки (скрыты): из них считаются медианы
+  ['просмотры', 90, 'num'], ['лайки', 80, 'num'], ['комментарии', 90, 'num'],
+  ['медиана', 90, 'num'], ['обновлено', 120, 'date'], ['источник', 110, ''], ['ID', 110, '']];
+const F = {};
+FEED.forEach((c, i) => { F[c[0]] = i; });
+const FEED_HIDE_FROM = F['просмотры'];
+
 const COLS = {
-  [T.HITS]: [['Найдено', 125, 'date'], ['× медианы', 85, 'score'], ['Соцсеть', 85, ''],
-    ['Донор', 150, ''], ['Гео', 55, ''], ['Тематика', 120, ''], ['Ссылка', 230, ''],
-    ['Текст', 330, 'text'], ['Опубликовано', 125, 'date'], ['Метрика', 85, ''],
-    ['Значение', 95, 'num'], ['Медиана донора', 100, 'num'], ['Просмотры', 95, 'num'],
-    ['Лайки', 80, 'num'], ['Комментарии', 95, 'num'], ['Статус', 125, 'status'],
-    ['Заметка', 230, 'text'], ['ID', 70, '']],
-  [T.ANOM]: [['Найдено', 125, 'date'], ['Скор', 70, 'score'], ['Причина', 270, 'text'],
-    ['Соцсеть', 85, ''], ['Гео', 55, ''], ['Тематика', 120, ''], ['Запрос', 140, ''],
-    ['Ссылка', 230, ''], ['Автор', 130, ''], ['Текст', 330, 'text'],
-    ['Опубликовано', 125, 'date'], ['Просмотры', 95, 'num'], ['Лайки', 80, 'num'],
-    ['Комментарии', 95, 'num'], ['Подписчики', 95, 'num'], ['Статус', 125, 'status'],
-    ['Заметка', 230, 'text'], ['ID', 70, '']],
-  [T.SUMMARY]: [['📊 Сводка', 330, ''], ['', 150, ''], ['', 150, ''], ['', 170, ''],
-    ['', 330, '']],
+  [T.SUMMARY]: [['📊 Сводка', 330, ''], ['', 150, ''], ['', 150, ''], ['', 170, ''], ['', 330, '']],
   [T.DONORS]: [['Соцсеть', 95, 'platform'], ['Аккаунт', 170, ''], ['Ссылка', 240, ''],
     ['Гео', 60, ''], ['Тематика', 150, ''], ['Подписчики', 100, 'num'],
     ['Медиана', 95, 'num'], ['Постов в базе', 85, 'num'], ['Хитов за 30 дн', 85, 'num'],
     ['Последняя проверка', 135, 'date'], ['Активно', 70, 'check'], ['Заметка', 280, 'text']],
   [T.QUERIES]: [['Гео', 60, ''], ['Язык', 60, ''], ['Тематика', 150, ''],
     ['Ключевые слова (через запятую)', 380, ''], ['Активно', 70, 'check']],
-  [T.PARAMS]: [['Параметр', 210, ''], ['Значение', 120, ''], ['Описание', 560, 'text']],
-  [T.DPOSTS]: [['Обновлено', 125, 'date'], ['Соцсеть', 85, ''], ['Донор', 150, ''],
-    ['ID', 120, ''], ['Ссылка', 230, ''], ['Текст', 300, 'text'],
-    ['Опубликовано', 125, 'date'], ['Просмотры', 95, 'num'], ['Лайки', 80, 'num'],
-    ['Комментарии', 95, 'num'], ['Репосты', 80, 'num'], ['× медианы', 85, 'score']],
+  [T.PARAMS]: [['Параметр', 210, ''], ['Значение', 160, ''], ['Описание', 560, 'text']],
   [T.SPOSTS]: [['Собрано', 125, 'date'], ['ID', 120, ''], ['Соцсеть', 85, ''],
     ['Гео', 55, ''], ['Тематика', 120, ''], ['Запрос', 140, ''], ['Ссылка', 230, ''],
     ['Автор', 130, ''], ['Текст', 300, 'text'], ['Опубликовано', 125, 'date'],
@@ -67,26 +67,39 @@ const COLS = {
     ['Объект', 260, ''], ['Собрано', 75, 'num'], ['Новых', 70, 'num'], ['Хитов', 70, 'num'],
     ['Стоимость, $', 90, ''], ['Статус', 360, 'text']],
 };
-const TAB_ORDER = [T.HITS, T.ANOM, T.SUMMARY, T.DONORS, T.QUERIES, T.PARAMS, T.DPOSTS,
-  T.SPOSTS, T.LOG];
-const TAB_COLORS = {[T.HITS]: '#f26b43', [T.ANOM]: '#f9bc2e', [T.SUMMARY]: '#4d99f2',
+const isFeed_ = tab => tab === T.ANOM || tab === T.GITHUB ||
+  Object.keys(PT).some(k => PT[k] === tab);
+const cols_ = tab => (isFeed_(tab) ? FEED : COLS[tab]);
+
+const TAB_ORDER = [T.ANOM, PT.youtube, PT.tiktok, PT.instagram, PT.twitter, PT.reddit, T.GITHUB,
+  T.SUMMARY, T.DONORS, T.QUERIES, T.PARAMS, T.SPOSTS, T.LOG];
+const TAB_COLORS = {[T.ANOM]: '#f26b43', [PT.youtube]: '#ff0000', [PT.tiktok]: '#25f4ee',
+  [PT.instagram]: '#e1306c', [PT.twitter]: '#000000', [PT.reddit]: '#ff4500',
+  [PT.threads]: '#555555', [T.GITHUB]: '#6e5494', [T.SUMMARY]: '#4d99f2',
   [T.DONORS]: '#73bf66', [T.QUERIES]: '#9e80d9', [T.PARAMS]: '#8c8c8c'};
 
 const DEFAULT_PARAMS = [
-  ['monthly_budget_usd', 4.5, 'Потолок трат Apify за календарный месяц, $ (считается по аккаунту Apify)'],
-  ['donor_daily_budget_usd', 0.13, 'Сколько тратить в день на проверку доноров, $'],
-  ['search_daily_budget_usd', 0.02, 'Сколько тратить в день на поиск по ключевым словам, $ (0 — выключить)'],
+  ['monthly_budget_usd', 17, 'Потолок трат Apify за расчётный месяц, $ (берётся из аккаунта Apify). Тариф Starter = $19'],
+  ['donor_daily_budget_usd', 0.5, 'Сколько тратить в день на проверку доноров, $'],
+  ['search_daily_budget_usd', 0.05, 'Сколько тратить в день на поиск по ключевым словам, $ (0 — выключить)'],
   ['donor_first_posts', 10, 'Сколько последних постов брать у донора при первой проверке'],
-  ['donor_daily_posts', 5, 'Сколько последних постов брать у донора при следующих проверках'],
-  ['donor_x_median', 3, 'Хит донора: пост набрал в N раз больше медианы этого донора'],
-  ['donor_max_age_days', 4, 'Хитами считаем только посты не старше стольких дней'],
+  ['donor_daily_posts', 4, 'Сколько последних постов брать у донора при следующих проверках'],
+  ['donor_x_median', 3, '🚀 ЗАЛЕТЕЛО: пост набрал в N раз больше медианы этого донора'],
+  ['donor_up_x', 1.5, '📈 выше нормы: пост набрал в N раз больше медианы донора'],
+  ['donor_max_age_days', 4, 'Сигналы ставим только постам не старше стольких дней'],
   ['donor_mature_hours', 48, 'Медиана донора считается по постам старше стольких часов'],
-  ['min_views', 1000, 'Минимум просмотров для хита/аномалии (TikTok, YouTube, X)'],
-  ['min_likes', 200, 'Минимум лайков для хита (Instagram, Threads считаются по лайкам)'],
+  ['min_views', 1000, 'Минимум просмотров для «ЗАЛЕТЕЛО»/аномалии (TikTok, YouTube, X)'],
+  ['min_likes', 200, 'Минимум лайков для «ЗАЛЕТЕЛО» (Instagram, Threads считаются по лайкам)'],
   ['min_reddit_score', 50, 'Минимум апвоутов для Reddit'],
+  ['translate', 'да', 'Переводить суть постов на русский (да/нет)'],
+  ['github_queries', 'crypto casino, sports betting, betting bot, casino, crypto trading bot, telegram bot, airdrop, memecoin',
+    'GitHub: темы для поиска новых репозиториев через запятую (пусто — выключить)'],
+  ['github_days', 14, 'GitHub: смотрим репозитории, созданные за последние N дней'],
+  ['github_stars_per_day', 15, 'GitHub: 🚀 ЗАЛЕТЕЛО, если репозиторий набирает столько звёзд в день'],
+  ['github_min_stars', 30, 'GitHub: минимум звёзд для сигнала'],
   ['search_platforms', 'tiktok,instagram,youtube,twitter,reddit', 'Соцсети для поиска: tiktok, instagram, youtube, twitter, reddit, threads (дорогой)'],
   ['results_per_query', 8, 'Сколько постов брать на один поисковый запрос'],
-  ['date_window', 'week', 'Период поиска: day или week'],
+  ['date_window', 'week', 'Поиск: период day или week'],
   ['max_age_days', 7, 'Поиск: посты старше стольких дней отбрасываются'],
   ['anomaly_x_median', 5, 'Поиск: аномалия, если просмотров/час в N раз больше медианы соцсети и гео'],
   ['anomaly_x_followers', 10, 'Поиск: аномалия, если просмотров в N раз больше подписчиков автора'],
@@ -285,8 +298,6 @@ const P = {
       shares: num_(it.repost_count), followers: num_(it.followers_count)}),
   },
 };
-const METRIC_LABEL = {views: 'просмотры', likes: 'лайки'};
-
 function profileUrl_(platform, handle) {
   const h = handle.replace(/^@/, '');
   return {
@@ -303,6 +314,7 @@ function onOpen() {
     .addSeparator()
     .addItem('▶️ Запустить сбор сейчас', 'dailyPlan')
     .addItem('🔄 Забрать готовые результаты', 'tick')
+    .addItem('🐙 Обновить GitHub', 'githubNow')
     .addItem('📊 Обновить сводку', 'refreshSummary')
     .addSeparator()
     .addItem('🔑 Сменить ключ Apify', 'askToken')
@@ -342,79 +354,87 @@ function setup() {
 }
 
 // ===================== ТАБЛИЦА =====================
-function header_(tab) { return COLS[tab].map(c => c[0]); }
+function header_(tab) { return cols_(tab).map(c => c[0]); }
 function ci_(tab, name) { return header_(tab).indexOf(name); }  // 0-based
 function sheet_(tab) { return book_().getSheetByName(tab); }
+function colLetter_(n) {  // 1-based → A, B, …, AA
+  let s = '';
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+
+/** Возвращает лист, создавая и оформляя его при необходимости. */
+function ensureTab_(tab) {
+  const ss = book_();
+  let sh = ss.getSheetByName(tab);
+  if (sh) return sh;
+  const first = ss.getSheets()[0];
+  if (ss.getSheets().length === 1 && first.getLastRow() === 0 &&
+      /^(Sheet1|Лист1)$/.test(first.getName())) {
+    sh = first.setName(tab);
+  } else {
+    sh = ss.insertSheet(tab, Math.min(Math.max(TAB_ORDER.indexOf(tab), 0), ss.getSheets().length));
+  }
+  styleSheet_(sh, tab);
+  if (tab === T.QUERIES) {
+    writeRows_(sh, DEFAULT_QUERIES.map(r => r.concat([true])));
+  } else if (tab === T.DONORS) {
+    writeRows_(sh, DONOR_SEED.map(([pl, h, g, t, note]) =>
+      [pl, h, profileUrl_(pl, h), g, t, '', '', '', '', '', true, note || '']));
+  } else if (tab === T.PARAMS) {
+    writeRows_(sh, DEFAULT_PARAMS);
+  }
+  return sh;
+}
 
 function ensureStructure_() {
   const ss = book_();
-  let created = false;
-  TAB_ORDER.forEach((tab, pos) => {
-    let sh = ss.getSheetByName(tab);
-    if (sh) return;
-    created = true;
-    const first = ss.getSheets()[0];
-    if (ss.getSheets().length === 1 && first.getLastRow() === 0 &&
-        /^(Sheet1|Лист1)$/.test(first.getName())) {
-      sh = first.setName(tab);
-    } else {
-      sh = ss.insertSheet(tab, pos);
-    }
-    styleSheet_(sh, tab);
-    if (tab === T.QUERIES) {
-      writeRows_(sh, DEFAULT_QUERIES.map(r => r.concat([true])));
-    } else if (tab === T.DONORS) {
-      writeRows_(sh, DONOR_SEED.map(([pl, h, g, t, note]) =>
-        [pl, h, profileUrl_(pl, h), g, t, '', '', '', '', '', true, note || '']));
-    } else if (tab === T.PARAMS) {
-      writeRows_(sh, DEFAULT_PARAMS);
-    }
-  });
-  // Новые параметры после обновления скрипта
-  const ps = sheet_(T.PARAMS);
+  const before = ss.getSheets().length;
+  TAB_ORDER.forEach(ensureTab_);
   const have = new Set(rows_(T.PARAMS).map(r => String(r[0]).trim()));
   const missing = DEFAULT_PARAMS.filter(p => !have.has(p[0]));
-  if (missing.length) writeRows_(ps, missing);
-  if (created) {
+  if (missing.length) writeRows_(sheet_(T.PARAMS), missing);
+  if (ss.getSheets().length !== before) {
     TAB_ORDER.forEach((tab, i) => {
       ss.setActiveSheet(ss.getSheetByName(tab));
       ss.moveActiveSheet(i + 1);
     });
-    ss.setActiveSheet(ss.getSheetByName(T.HITS));
+    ss.setActiveSheet(ss.getSheetByName(T.ANOM));
   }
 }
 
 function styleSheet_(sh, tab) {
-  const cols = COLS[tab];
+  const cols = cols_(tab);
   const n = cols.length;
   sh.getRange(1, 1, 1, n).setValues([header_(tab)])
     .setBackground('#2b3345').setFontColor('#ffffff').setFontWeight('bold')
     .setVerticalAlignment('middle').setWrap(true);
   sh.setFrozenRows(1);
-  sh.setRowHeight(1, 36);
+  sh.setRowHeight(1, 34);
   if (TAB_COLORS[tab]) sh.setTabColor(TAB_COLORS[tab]);
   if (sh.getMaxColumns() > n) sh.deleteColumns(n + 1, sh.getMaxColumns() - n);
+  const statusRules = [];
   const rules = [];
   cols.forEach(([, width, kind], i) => {
     const c = i + 1;
     sh.setColumnWidth(c, width);
     const body = sh.getRange(2, c, sh.getMaxRows() - 1, 1);
-    body.setVerticalAlignment('top');
+    body.setVerticalAlignment('middle');
     if (kind === 'text') body.setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
     if (kind === 'num') body.setNumberFormat('#,##0');
-    if (kind === 'date') body.setNumberFormat('dd.mm.yyyy hh:mm');
+    if (kind === 'date') body.setNumberFormat('yyyy-mm-dd hh:mm');
     if (kind === 'score') {
-      body.setNumberFormat('0.0').setFontWeight('bold').setHorizontalAlignment('center');
+      body.setNumberFormat('0.0"×"').setFontWeight('bold').setHorizontalAlignment('center');
       rules.push(SpreadsheetApp.newConditionalFormatRule()
-        .setGradientMinpointWithValue('#ffffff', SpreadsheetApp.InterpolationType.NUMBER, '0')
-        .setGradientMidpointWithValue('#ffd966', SpreadsheetApp.InterpolationType.NUMBER, '5')
-        .setGradientMaxpointWithValue('#f05a4d', SpreadsheetApp.InterpolationType.NUMBER, '30')
+        .setGradientMinpointWithValue('#ffffff', SpreadsheetApp.InterpolationType.NUMBER, '1')
+        .setGradientMidpointWithValue('#ffd966', SpreadsheetApp.InterpolationType.NUMBER, '3')
+        .setGradientMaxpointWithValue('#f05a4d', SpreadsheetApp.InterpolationType.NUMBER, '15')
         .setRanges([body]).build());
     }
     if (kind === 'status') {
       body.setDataValidation(SpreadsheetApp.newDataValidation()
         .requireValueInList(STATUSES, true).setAllowInvalid(true).build());
-      STATUSES.forEach((s, k) => rules.push(SpreadsheetApp.newConditionalFormatRule()
+      STATUSES.forEach((s, k) => statusRules.push(SpreadsheetApp.newConditionalFormatRule()
         .whenTextEqualTo(s).setBackground(STATUS_COLORS[k]).setRanges([body]).build()));
     }
     if (kind === 'platform') {
@@ -422,15 +442,30 @@ function styleSheet_(sh, tab) {
         .requireValueInList(PLATFORM_KEYS, true).setAllowInvalid(true).build());
     }
   });
-  if (rules.length) sh.setConditionalFormatRules(rules);
+  if (isFeed_(tab)) {
+    // Подсветка всей строки по сигналу, как в ленте: зелёный — залетело, жёлтый — выше нормы
+    const all = sh.getRange(2, 1, sh.getMaxRows() - 1, n);
+    const sig = '$' + colLetter_(F['сигнал'] + 1) + '2';
+    [[SIG.HIT, '#d9f2d0'], [SIG.ANOM, '#d9f2d0'], [SIG.UP, '#fff4c2']].forEach(([v, color]) =>
+      rules.push(SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=' + sig + '="' + v + '"').setBackground(color)
+        .setRanges([all]).build()));
+    sh.getRange(2, F['сигнал'] + 1, sh.getMaxRows() - 1, 1).setFontWeight('bold');
+    sh.getRange(2, F['ссылка'] + 1, sh.getMaxRows() - 1, 1)
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
+    sh.hideColumns(FEED_HIDE_FROM + 1, n - FEED_HIDE_FROM);
+  }
+  const allRules = statusRules.concat(rules);
+  if (allRules.length) sh.setConditionalFormatRules(allRules);
   if (tab !== T.SUMMARY && !sh.getFilter()) sh.getRange(1, 1, sh.getMaxRows(), n).createFilter();
 }
 
 function rows_(tab) {
   const sh = sheet_(tab);
+  if (!sh) return [];
   const last = sh.getLastRow();
   if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, COLS[tab].length).getValues();
+  return sh.getRange(2, 1, last - 1, cols_(tab).length).getValues();
 }
 
 function safe_(v) {
@@ -451,17 +486,21 @@ function writeRows_(sh, rows) {
   }
   sh.getRange(start, 1, rows.length, n).setValues(rows.map(r => r.map(safe_)));
   // Галочки только на заполненных строках, иначе пустые строки считаются занятыми
-  const spec = COLS[sh.getName()] || [];
-  spec.forEach(([, , kind], i) => {
+  (cols_(sh.getName()) || []).forEach(([, , kind], i) => {
     if (kind === 'check') sh.getRange(start, i + 1, rows.length, 1).insertCheckboxes();
   });
+}
+
+/** Перезаписать все строки листа (для обновления метрик уже известных постов). */
+function rewriteRows_(sh, rows) {
+  if (rows.length) sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows.map(r => r.map(safe_)));
 }
 
 function sortDesc_(tab, colNames) {
   const sh = sheet_(tab);
   const last = sh.getLastRow();
   if (last < 3) return;
-  sh.getRange(2, 1, last - 1, COLS[tab].length)
+  sh.getRange(2, 1, last - 1, cols_(tab).length)
     .sort(colNames.map(c => ({column: ci_(tab, c) + 1, ascending: false})));
 }
 
@@ -479,6 +518,7 @@ function params_() {
   p.search_platforms = String(p.search_platforms).split(',').map(s => s.trim().toLowerCase())
     .filter(s => P[s]);
   p.date_window = String(p.date_window).trim() === 'day' ? 'day' : 'week';
+  p.translate = yes_(p.translate);
   return p;
 }
 
@@ -522,6 +562,33 @@ function donors_() {
 function log_(rows) {
   writeRows_(sheet_(T.LOG), rows);
 }
+
+// ----- оформление значений -----
+function fmtK_(n) {
+  n = Number(n) || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace('.0', '') + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace('.0', '') + 'k';
+  return String(Math.round(n));
+}
+function unit_(platform) {
+  return platform === 'reddit' ? 'апв' : P[platform].metric === 'likes' ? 'лайков' : 'просм';
+}
+function title_(text) {
+  const line = String(text || '').split('\n').map(s => s.trim()).filter(Boolean)[0] || '';
+  return line.length > 140 ? line.slice(0, 137) + '…' : line;
+}
+
+let TR_LEFT = 300;  // переводов за один запуск скрипта
+function ru_(text, enabled) {
+  text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!text) return '';
+  const letters = (text.match(/\p{L}/gu) || []).length || 1;
+  if ((text.match(/[а-яё]/gi) || []).length / letters > 0.5) return text;  // уже по-русски
+  if (!enabled || TR_LEFT-- <= 0) return '';
+  try { return LanguageApp.translate(text, '', 'ru'); } catch (e) { return ''; }
+}
+
+function emptyFeedRow_() { return FEED.map(() => ''); }
 
 // ===================== APIFY =====================
 function token_() {
@@ -570,17 +637,20 @@ function dailyPlan() {
       log_([[now, 'план', '', '', '', '', '', '', 'Не успели выполнить вчерашних заданий: ' +
         st.queue.length + ' (сняты)']]);
     }
+    try { runGithub_(p); } catch (e) {
+      log_([[now, 'github', 'GitHub', '', 0, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
+    }
     const spent = monthlySpent_();
     let left = p.monthly_budget_usd - spent;
     if (left <= 0.005) {
       log_([[now, 'план', '', '', '', '', '', '', 'Месячный бюджет исчерпан: потрачено $' +
         spent.toFixed(2)]]);
       st.queue = [];
+      st.finalize = true;
       saveState_(st);
       return;
     }
-    const donorBudget = Math.min(p.donor_daily_budget_usd, left);
-    const donorJobs = planDonors_(p, donorBudget);
+    const donorJobs = planDonors_(p, Math.min(p.donor_daily_budget_usd, left));
     left -= donorJobs.reduce((a, j) => a + j.est, 0);
     const searchJobs = planSearch_(p, Math.min(p.search_daily_budget_usd, left));
     st.queue = donorJobs.concat(searchJobs);
@@ -598,28 +668,28 @@ function dailyPlan() {
 
 function planDonors_(p, budget) {
   const counts = {};
-  rows_(T.DPOSTS).forEach(r => {
-    const k = r[1] + '|' + lc_(r[2]);
-    counts[k] = (counts[k] || 0) + 1;
-  });
+  PLATFORM_KEYS.forEach(k => rows_(PT[k]).forEach(r => {
+    const key = r[F['площадка']] + '|' + lc_(r[F['донор']]);
+    counts[key] = (counts[key] || 0) + 1;
+  }));
   const ds = donors_().filter(d => d.active);
-  ds.sort((a, b) => (a['Последняя проверка'] ? new Date(a['Последняя проверка']).getTime() : 0) -
-    (b['Последняя проверка'] ? new Date(b['Последняя проверка']).getTime() : 0));
+  const t = d => (d['Последняя проверка'] ? new Date(d['Последняя проверка']).getTime() : 0);
+  ds.sort((a, b) => t(a) - t(b));
   const groups = {};
   let spent = 0;
   for (const d of ds) {
     const pl = P[d.platform];
     const n = (counts[pl.name + '|' + lc_(d.handle)] || 0) < 8 ? p.donor_first_posts
       : p.donor_daily_posts;
-    const isNewGroup = !groups[d.platform + n] ||
-      groups[d.platform + n][groups[d.platform + n].length - 1].donors.length >= pl.donor.batch;
-    const cost = n * pl.donor.price + (isNewGroup ? pl.start : 0);
+    const key = d.platform + n;
+    const g = groups[key] || [];
+    const isNew = !g.length || g[g.length - 1].donors.length >= pl.donor.batch;
+    const cost = n * pl.donor.price + (isNew ? pl.start : 0);
     if (spent + cost > budget) continue;  // дорогой пропускаем, дешёвые могут влезть
     spent += cost;
-    const key = d.platform + n;
-    groups[key] = groups[key] || [];
-    if (isNewGroup) groups[key].push({mode: 'donor', platform: d.platform, n: n, donors: [], est: pl.start});
-    const job = groups[key][groups[key].length - 1];
+    if (isNew) g.push({mode: 'donor', platform: d.platform, n: n, donors: [], est: pl.start});
+    groups[key] = g;
+    const job = g[g.length - 1];
     job.donors.push({handle: d.handle, url: d.url, row: d.row, geo: String(d['Гео']),
       topic: String(d['Тематика'])});
     job.est += n * pl.donor.price;
@@ -628,9 +698,8 @@ function planDonors_(p, budget) {
 }
 
 function planSearch_(p, budget) {
-  const qs = queries_();
-  let jobs = [];
-  qs.forEach(q => p.search_platforms.forEach(pk => jobs.push({q: q, platform: pk})));
+  const jobs = [];
+  queries_().forEach(q => p.search_platforms.forEach(pk => jobs.push({q: q, platform: pk})));
   if (!jobs.length || budget <= 0) return [];
   // стабильное перемешивание: каждый день новая порция из разных гео и соцсетей
   let seed = 42;
@@ -740,7 +809,6 @@ function finishJob_(job, run) {
   }
 }
 
-// ----- доноры -----
 function median_(xs) {
   const a = xs.filter(x => typeof x === 'number' && x > 0).sort((x, y) => x - y);
   if (!a.length) return null;
@@ -748,15 +816,35 @@ function median_(xs) {
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
 
+function anomKeys_() {
+  return new Set(rows_(T.ANOM).map(r => r[F['площадка']] + '|' + r[F.ID]));
+}
+
+/** Добавить строки в «Аномалии» (статус «Новое») и отсортировать по дате. */
+function pushAnomalies_(rows) {
+  if (!rows.length) return;
+  const now = new Date();
+  writeRows_(sheet_(T.ANOM), rows.map(r => {
+    const a = r.slice();
+    a[F['статус']] = STATUSES[0];
+    a[F['заметка']] = '';
+    a[F['обновлено']] = now;
+    return a;
+  }));
+  sortDesc_(T.ANOM, ['дата']);
+}
+
+// ----- доноры -----
 function processDonors_(job, items) {
   const p = params_();
   const pl = P[job.platform];
   const now = new Date();
-  const metricIdx = pl.metric === 'likes' ? 8 : 7;  // колонки «Лайки» / «Просмотры» в DPOSTS
+  const tab = PT[job.platform];
+  const sh = ensureTab_(tab);
+  const mcol = pl.metric === 'likes' ? F['лайки'] : F['просмотры'];
   const minMetric = job.platform === 'reddit' ? p.min_reddit_score
     : pl.metric === 'likes' ? p.min_likes : p.min_views;
 
-  // Посты из ответа по владельцам
   const byOwner = {};
   const followers = {};
   items.forEach(it => {
@@ -768,97 +856,108 @@ function processDonors_(job, items) {
     if (post.followers) followers[o] = Math.max(followers[o] || 0, post.followers);
   });
 
-  // База постов доноров: обновляем метрики, добавляем новые
-  const dsh = sheet_(T.DPOSTS);
-  const db = rows_(T.DPOSTS);
-  const index = {};
-  db.forEach((r, i) => { index[r[1] + '|' + r[3]] = i; });
+  const db = rows_(tab);
   const added = [];
-  const hitIds = new Set(rows_(T.HITS).map(r => r[2] + '|' + r[ci_(T.HITS, 'ID')]));
-  const hitRows = [];
-  const donorStats = [];
-  let fresh = 0;
+  const index = {};
+  db.forEach((r, i) => { index[String(r[F.ID])] = r; });
+  const known = anomKeys_();
+  const hits = [];
+  const stats = [];
   const missing = [];
 
   job.donors.forEach(d => {
     const posts = byOwner[lc_(d.handle)] || [];
     if (!posts.length) missing.push(d.handle);
     posts.forEach(post => {
-      const row = [now, pl.name, d.handle, post.id, post.url, post.text.slice(0, 500),
-        post.published, post.views, post.likes, post.comments, post.shares, ''];
-      const k = pl.name + '|' + post.id;
-      if (k in index) db[index[k]] = row;
-      else { index[k] = db.length + added.length; added.push(row); fresh++; }
+      let row = index[post.id];
+      if (!row) {
+        row = emptyFeedRow_();
+        row[F['суть (RU)']] = ru_(post.text, p.translate);
+        index[post.id] = row;
+        added.push(row);
+      }
+      row[F['дата']] = post.published;
+      row[F['площадка']] = pl.name;
+      row[F['донор']] = d.handle;
+      row[F['гео']] = d.geo;
+      row[F['тематика']] = d.topic;
+      row[F['заголовок']] = title_(post.text);
+      row[F['ссылка']] = post.url;
+      row[F['просмотры']] = post.views;
+      row[F['лайки']] = post.likes;
+      row[F['комментарии']] = post.comments;
+      row[F['обновлено']] = now;
+      row[F['источник']] = 'донор';
+      row[F.ID] = post.id;
+      post.row = row;
     });
     // Медиана по зрелым постам донора (старше donor_mature_hours), иначе по всем
-    const all = db.concat(added).filter(r => r[1] === pl.name && lc_(r[2]) === lc_(d.handle));
-    const mature = all.filter(r => now - new Date(r[6]) >= p.donor_mature_hours * 3600e3);
-    const base = (mature.length >= 5 ? mature : all).map(r => Number(r[metricIdx]) || 0);
-    const med = median_(base);
+    const all = db.concat(added).filter(r => r[F['площадка']] === pl.name &&
+      lc_(r[F['донор']]) === lc_(d.handle));
+    const mature = all.filter(r => now - new Date(r[F['дата']]) >= p.donor_mature_hours * 3600e3);
+    const med = median_((mature.length >= 5 ? mature : all).map(r => Number(r[mcol]) || 0));
     posts.forEach(post => {
-      const value = pl.metric === 'likes' ? post.likes : post.views;
-      const k = pl.name + '|' + post.id;
+      const row = post.row;
+      const value = Number(row[mcol]) || 0;
       const x = med && value ? value / med : 0;
-      const target = db[index[k]] || added[index[k] - db.length];
-      if (target) target[11] = x ? Math.round(x * 10) / 10 : '';
-      const ageDays = (now - post.published) / 864e5;
-      if (x >= p.donor_x_median && value >= minMetric && ageDays <= p.donor_max_age_days &&
-          !hitIds.has(k)) {
-        hitIds.add(k);
-        hitRows.push([now, Math.round(x * 10) / 10, pl.name, d.handle, d.geo, d.topic,
-          post.url, post.text.slice(0, 500), post.published, METRIC_LABEL[pl.metric],
-          value, Math.round(med), post.views, post.likes, post.comments, STATUSES[0], '',
-          post.id]);
-      }
+      const fresh = (now - post.published) / 864e5 <= p.donor_max_age_days;
+      let sig = '';
+      if (fresh && x >= p.donor_x_median && value >= minMetric) sig = SIG.HIT;
+      else if (fresh && x >= p.donor_up_x) sig = SIG.UP;
+      if (row[F['сигнал']] === SIG.HIT) sig = SIG.HIT;  // однажды залетевший не понижаем
+      row[F['сигнал']] = sig;
+      row[F['× нормы']] = x ? Math.round(x * 10) / 10 : '';
+      row[F['медиана']] = med ? Math.round(med) : '';
+      row[F['метрика']] = fmtK_(value) + ' ' + unit_(job.platform) +
+        (x ? ' · ' + x.toFixed(1) + '× к донору' : '');
+      const key = pl.name + '|' + post.id;
+      if (sig === SIG.HIT && !known.has(key)) { known.add(key); hits.push(row); }
     });
-    donorStats.push({d: d, med: med, count: all.length, followers: followers[lc_(d.handle)]});
+    stats.push({d: d, med: med, count: all.length, followers: followers[lc_(d.handle)]});
   });
 
-  if (db.length) dsh.getRange(2, 1, db.length, COLS[T.DPOSTS].length).setValues(db.map(r => r.map(safe_)));
-  writeRows_(dsh, added);
-  if (hitRows.length) {
-    writeRows_(sheet_(T.HITS), hitRows);
-    sortDesc_(T.HITS, ['Найдено', '× медианы']);
-  }
+  rewriteRows_(sh, db);
+  writeRows_(sh, added);
+  sortDesc_(tab, ['дата']);
+  pushAnomalies_(hits);
 
   // Статистика в листе доноров
   const monthAgo = new Date(now - 30 * 864e5);
   const hits30 = {};
-  rows_(T.HITS).forEach(r => {
-    if (new Date(r[0]) >= monthAgo) {
-      const k = r[2] + '|' + lc_(r[3]);
+  rows_(T.ANOM).forEach(r => {
+    if (r[F['источник']] === 'донор' && new Date(r[F['обновлено']]) >= monthAgo) {
+      const k = r[F['площадка']] + '|' + lc_(r[F['донор']]);
       hits30[k] = (hits30[k] || 0) + 1;
     }
   });
   const dons = sheet_(T.DONORS);
   const c0 = ci_(T.DONORS, 'Подписчики') + 1;
-  donorStats.forEach(s => {
+  stats.forEach(s => {
     const prev = dons.getRange(s.d.row, c0, 1, 5).getValues()[0];
     dons.getRange(s.d.row, c0, 1, 5).setValues([[
       s.followers || prev[0], s.med ? Math.round(s.med) : prev[1], s.count,
       hits30[pl.name + '|' + lc_(s.d.handle)] || 0, now]]);
   });
-  return {fresh: fresh, hits: hitRows.length,
+  return {fresh: added.length, hits: hits.length,
     note: missing.length ? 'нет постов у: ' + missing.join(', ') + ' (проверьте аккаунт)' : ''};
 }
 
-// ----- поиск -----
+// ----- поиск по ключевым словам -----
 function processSearch_(job, items) {
   const p = params_();
   const pl = P[job.platform];
   const q = job.q;
   const now = new Date();
   const oldest = new Date(now - p.max_age_days * 864e5);
-  const ssh = sheet_(T.SPOSTS);
   const hist = rows_(T.SPOSTS);
-  const known = new Set(hist.map(r => r[2] + '|' + r[1]));
+  const seen = new Set(hist.map(r => r[2] + '|' + r[1]));
   const posts = [];
   items.forEach(it => {
     if (pl.skip && pl.skip(it)) return;
     const post = pl.norm(it);
     if (!post.id || !post.url || !post.published || post.published < oldest) return;
-    if (known.has(pl.name + '|' + post.id)) return;
-    known.add(pl.name + '|' + post.id);
+    if (seen.has(pl.name + '|' + post.id)) return;
+    seen.add(pl.name + '|' + post.id);
     const hours = Math.max((now - post.published) / 3600e3, 1);
     post.vph = post.views === null ? null : post.views / hours;
     posts.push(post);
@@ -875,39 +974,126 @@ function processSearch_(job, items) {
   if (seg.filter(v => v > 0).length >= 8) { med = median_(seg); segName = pl.name + '·' + q.geo; }
   else if (plat.filter(v => v > 0).length >= 8) { med = median_(plat); segName = pl.name; }
 
-  const unit = job.platform === 'reddit' ? 'апвоутов' : 'просмотров';
   const minViews = job.platform === 'reddit' ? p.min_reddit_score : p.min_views;
-  const postRows = [];
+  const known = anomKeys_();
+  const baseRows = [];
   const anomRows = [];
   posts.forEach(x => {
     let score = 0;
-    const why = [];
+    let why = '';
     if ((x.views || 0) >= minViews) {
-      if (x.vph && med) {
-        const r = x.vph / med;
-        if (r >= p.anomaly_x_median) { score = Math.max(score, r); why.push(unit + '/час в ' + Math.round(r) + '× выше медианы (' + segName + ')'); }
+      if (x.vph && med && x.vph / med >= p.anomaly_x_median) {
+        score = x.vph / med;
+        why = Math.round(score) + '× медианы ' + segName;
       }
       if (x.followers !== null) {
         const r = x.views / Math.max(x.followers, 100);
-        if (r >= p.anomaly_x_followers) { score = Math.max(score, r); why.push(unit + ' в ' + Math.round(r) + '× больше подписчиков (' + x.followers + ')'); }
+        if (r >= p.anomaly_x_followers && r > score) {
+          score = r;
+          why = Math.round(r) + '× к подписчикам';
+        }
       }
     }
     score = Math.round(score * 10) / 10;
-    postRows.push([now, x.id, pl.name, q.geo, q.topic, q.keyword, x.url, x.author,
+    baseRows.push([now, x.id, pl.name, q.geo, q.topic, q.keyword, x.url, x.author,
       x.text.slice(0, 500), x.published, x.views, x.likes, x.comments, x.shares, x.followers,
       x.vph === null ? '' : Math.round(x.vph * 10) / 10, score || '']);
-    if (score) {
-      anomRows.push([now, score, why.join('; '), pl.name, q.geo, q.topic, q.keyword, x.url,
-        x.author, x.text.slice(0, 500), x.published, x.views, x.likes, x.comments,
-        x.followers, STATUSES[0], '', x.id]);
+    if (score && !known.has(pl.name + '|' + x.id)) {
+      const row = emptyFeedRow_();
+      row[F['дата']] = x.published;
+      row[F['площадка']] = pl.name;
+      row[F['донор']] = x.author;
+      row[F['гео']] = q.geo;
+      row[F['тематика']] = q.topic;
+      row[F['заголовок']] = title_(x.text);
+      row[F['ссылка']] = x.url;
+      row[F['метрика']] = fmtK_(x.views) + ' ' + unit_(job.platform) + ' · ' + why;
+      row[F['сигнал']] = SIG.ANOM;
+      row[F['суть (RU)']] = ru_(x.text, p.translate);
+      row[F['× нормы']] = score;
+      row[F['просмотры']] = x.views;
+      row[F['лайки']] = x.likes;
+      row[F['комментарии']] = x.comments;
+      row[F['источник']] = 'поиск: ' + q.keyword;
+      row[F.ID] = x.id;
+      anomRows.push(row);
     }
   });
-  writeRows_(ssh, postRows);
-  if (anomRows.length) {
-    writeRows_(sheet_(T.ANOM), anomRows);
-    sortDesc_(T.ANOM, ['Найдено', 'Скор']);
-  }
-  return {fresh: postRows.length, hits: anomRows.length};
+  writeRows_(sheet_(T.SPOSTS), baseRows);
+  pushAnomalies_(anomRows);
+  return {fresh: baseRows.length, hits: anomRows.length};
+}
+
+// ----- GitHub: новые репозитории, которые быстро набирают звёзды -----
+function githubNow() {
+  ensureStructure_();
+  runGithub_(params_());
+  refreshSummary();
+}
+
+function runGithub_(p) {
+  const qs = String(p.github_queries || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!qs.length) return;
+  const sh = ensureTab_(T.GITHUB);
+  const now = new Date();
+  const since = new Date(now - p.github_days * 864e5).toISOString().slice(0, 10);
+  const db = rows_(T.GITHUB);
+  const index = {};
+  db.forEach(r => { index[String(r[F.ID])] = r; });
+  const added = [];
+  const known = anomKeys_();
+  const hits = [];
+  let got = 0;
+  const errors = [];
+  qs.forEach(q => {
+    let res;
+    try {
+      const r = UrlFetchApp.fetch('https://api.github.com/search/repositories?per_page=20&sort=stars' +
+        '&order=desc&q=' + encodeURIComponent(q + ' created:>' + since),
+        {muteHttpExceptions: true, headers: {Accept: 'application/vnd.github+json'}});
+      if (r.getResponseCode() >= 400) throw new Error(r.getResponseCode() + ' ' + r.getContentText().slice(0, 150));
+      res = JSON.parse(r.getContentText());
+    } catch (e) { errors.push(q + ': ' + e.message); return; }
+    (res.items || []).forEach(repo => {
+      got++;
+      const id = String(repo.id);
+      let row = index[id];
+      if (!row) {
+        row = emptyFeedRow_();
+        row[F['суть (RU)']] = ru_(repo.description, p.translate);
+        index[id] = row;
+        added.push(row);
+      }
+      const created = new Date(repo.created_at);
+      const stars = repo.stargazers_count || 0;
+      const perDay = stars / Math.max((now - created) / 864e5, 0.5);
+      const x = perDay / p.github_stars_per_day;
+      row[F['дата']] = created;
+      row[F['площадка']] = 'GitHub';
+      row[F['донор']] = (repo.owner || {}).login || '';
+      row[F['тематика']] = q;
+      row[F['заголовок']] = title_(repo.full_name + (repo.description ? ' — ' + repo.description : ''));
+      row[F['ссылка']] = repo.html_url;
+      row[F['метрика']] = fmtK_(stars) + ' ⭐ · ' + (perDay < 10 ? perDay.toFixed(1) : Math.round(perDay)) +
+        '⭐/день' + (repo.language ? ' · ' + repo.language : '');
+      let sig = x >= 1 && stars >= p.github_min_stars ? SIG.HIT : x >= 0.5 ? SIG.UP : '';
+      if (row[F['сигнал']] === SIG.HIT) sig = SIG.HIT;
+      row[F['сигнал']] = sig;
+      row[F['× нормы']] = Math.round(x * 10) / 10;
+      row[F['просмотры']] = stars;
+      row[F['лайки']] = repo.forks_count || 0;
+      row[F['обновлено']] = now;
+      row[F['источник']] = 'github';
+      row[F.ID] = id;
+      if (sig === SIG.HIT && !known.has('GitHub|' + id)) { known.add('GitHub|' + id); hits.push(row); }
+    });
+  });
+  rewriteRows_(sh, db);
+  writeRows_(sh, added);
+  sortDesc_(T.GITHUB, ['× нормы']);
+  pushAnomalies_(hits);
+  log_([[now, 'github', 'GitHub', qs.join(', ').slice(0, 200), got, added.length, hits.length, 0,
+    errors.length ? 'ошибки: ' + errors.join('; ').slice(0, 300) : 'ок']]);
 }
 
 // ===================== СВОДКА =====================
@@ -918,11 +1104,11 @@ function refreshSummary() {
   const now = new Date();
   const day = new Date(now - 864e5);
   const week = new Date(now - 7 * 864e5);
-  const hits = rows_(T.HITS);
   const anom = rows_(T.ANOM);
+  const found = r => new Date(r[F['обновлено']]);
   const donors = donors_();
-  let spent = '';
-  try { spent = monthlySpent_(); } catch (e) { spent = null; }
+  let spent = null;
+  try { spent = monthlySpent_(); } catch (e) { /* нет связи */ }
   const st = state_();
 
   const out = [];
@@ -933,38 +1119,41 @@ function refreshSummary() {
     'из $' + p.monthly_budget_usd, '', '']);
   out.push(['В очереди / выполняется', st.queue.length + ' / ' + st.running.length, '', '', '']);
 
-  sec('🔥 Хиты доноров');
-  out.push(['За 24 часа', hits.filter(r => new Date(r[0]) >= day).length, '', '', '']);
-  out.push(['За 7 дней', hits.filter(r => new Date(r[0]) >= week).length, '', '', '']);
-  out.push(['Ждут разбора (🆕 Новое)', hits.filter(r => r[15] === STATUSES[0]).length, '', '', '']);
-  sec('По соцсетям за 7 дней: хиты доноров / аномалии поиска');
-  PLATFORM_KEYS.forEach(k => {
-    const n = P[k].name;
-    const a = hits.filter(r => r[2] === n && new Date(r[0]) >= week).length;
-    const b = anom.filter(r => r[3] === n && new Date(r[0]) >= week).length;
-    if (a || b) out.push([n, a, b, '', '']);
+  sec('🚨 Аномалии');
+  out.push(['Найдено за 24 часа', anom.filter(r => found(r) >= day).length, '', '', '']);
+  out.push(['Найдено за 7 дней', anom.filter(r => found(r) >= week).length, '', '', '']);
+  out.push(['Ждут разбора (🆕 Новое)', anom.filter(r => r[F['статус']] === STATUSES[0]).length, '', '', '']);
+
+  sec('По площадкам за 7 дней: от доноров / из поиска');
+  PLATFORM_KEYS.map(k => P[k].name).concat(['GitHub']).forEach(n => {
+    const w = anom.filter(r => r[F['площадка']] === n && found(r) >= week);
+    const a = w.filter(r => String(r[F['источник']]).indexOf('поиск') === 0).length;
+    if (w.length) out.push([n, w.length - a, a, '', '']);
   });
 
-  sec('🏆 Топ-10 хитов за 7 дней (× медианы, соцсеть, донор, ссылка)');
-  hits.filter(r => new Date(r[0]) >= week).sort((a, b) => b[1] - a[1]).slice(0, 10)
-    .forEach(r => out.push([String(r[7]).slice(0, 80), r[1], r[2], r[3], r[6]]));
+  sec('🏆 Топ-10 за 7 дней (× нормы, площадка, донор, ссылка)');
+  anom.filter(r => found(r) >= week).sort((a, b) => (b[F['× нормы']] || 0) - (a[F['× нормы']] || 0))
+    .slice(0, 10).forEach(r => out.push([String(r[F['заголовок']]).slice(0, 80), r[F['× нормы']],
+      r[F['площадка']], r[F['донор']], r[F['ссылка']]]));
 
-  sec('👥 Самые «хитовые» доноры за 30 дней (хитов, соцсеть, медиана)');
+  sec('👥 Самые «залетающие» доноры за 30 дней (хитов, площадка, медиана, ссылка)');
   donors.slice().sort((a, b) => (Number(b['Хитов за 30 дн']) || 0) - (Number(a['Хитов за 30 дн']) || 0))
-    .slice(0, 10).filter(d => Number(d['Хитов за 30 дн']) > 0)
+    .filter(d => Number(d['Хитов за 30 дн']) > 0).slice(0, 10)
     .forEach(d => out.push([d.handle, Number(d['Хитов за 30 дн']), P[d.platform].name,
       d['Медиана'], d.url]));
 
   sec('🩺 Доноры');
   const act = donors.filter(d => d.active);
   out.push(['Активных доноров', act.length, '', '', '']);
+  out.push(['Проверены за последние 24 часа', act.filter(d => d['Последняя проверка'] &&
+    new Date(d['Последняя проверка']) >= day).length, '', '', '']);
   out.push(['Ещё ни разу не проверены', act.filter(d => !d['Последняя проверка']).length, '', '', '']);
-  out.push(['Не проверялись больше 7 дней', act.filter(d => d['Последняя проверка'] &&
-    new Date(d['Последняя проверка']) < week).length, '', '', '']);
+  out.push(['Не проверялись больше 3 дней', act.filter(d => d['Последняя проверка'] &&
+    new Date(d['Последняя проверка']) < new Date(now - 3 * 864e5)).length, '', '', '']);
 
   sh.getRange(2, 1, Math.max(sh.getMaxRows() - 1, 1), 5).clearContent().setFontWeight('normal')
     .setBackground(null);
   sh.getRange(2, 1, out.length, 5).setValues(out.map(r => r.map(safe_)));
-  sh.getRange(2, 2).setNumberFormat('dd.mm.yyyy hh:mm');
+  sh.getRange(2, 2).setNumberFormat('yyyy-mm-dd hh:mm');
   bold.forEach(r => sh.getRange(r, 1, 1, 5).setFontWeight('bold').setBackground('#eef2ff'));
 }
