@@ -40,7 +40,7 @@ const PLATFORM_KEYS = ['tiktok', 'instagram', 'youtube', 'twitter', 'reddit', 't
 const FEED = [['дата', 120, 'date'], ['площадка', 85, ''], ['донор', 150, ''], ['гео', 55, ''],
   ['тематика', 115, ''], ['заголовок', 300, 'text'], ['ссылка', 220, ''], ['метрика', 210, ''],
   ['сигнал', 125, ''], ['суть (RU)', 380, 'text'], ['статус', 120, 'status'],
-  ['заметка', 220, 'text'], ['× нормы', 70, 'score'],
+  ['заметка', 220, 'text'], ['× нормы', 85, 'score'],
   // технические колонки (скрыты): из них считаются медианы
   ['просмотры', 90, 'num'], ['лайки', 80, 'num'], ['комментарии', 90, 'num'],
   ['медиана', 90, 'num'], ['обновлено', 120, 'date'], ['источник', 110, ''], ['ID', 110, '']];
@@ -92,11 +92,13 @@ const DEFAULT_PARAMS = [
   ['min_likes', 200, 'Минимум лайков для «ЗАЛЕТЕЛО» (Instagram, Threads считаются по лайкам)'],
   ['min_reddit_score', 50, 'Минимум апвоутов для Reddit'],
   ['translate', 'да', 'Переводить суть постов на русский (да/нет)'],
-  ['github_queries', 'crypto casino, sports betting, betting bot, casino, crypto trading bot, telegram bot, airdrop, memecoin',
+  ['github_queries', 'crypto casino, sports betting, betting bot, casino, telegram casino, crypto airdrop, pump.fun, polymarket',
     'GitHub: темы для поиска новых репозиториев через запятую (пусто — выключить)'],
   ['github_days', 14, 'GitHub: смотрим репозитории, созданные за последние N дней'],
   ['github_stars_per_day', 15, 'GitHub: 🚀 ЗАЛЕТЕЛО, если репозиторий набирает столько звёзд в день'],
   ['github_min_stars', 30, 'GitHub: минимум звёзд для сигнала'],
+  ['github_min_forks', 1, 'GitHub: минимум форков (у накрученных репозиториев их 0)'],
+  ['github_min_size_kb', 30, 'GitHub: минимум размера кода, КБ (пустышки и вирусные приманки весят 1–10 КБ)'],
   ['search_platforms', 'tiktok,instagram,youtube,twitter,reddit', 'Соцсети для поиска: tiktok, instagram, youtube, twitter, reddit, threads (дорогой)'],
   ['results_per_query', 8, 'Сколько постов брать на один поисковый запрос'],
   ['date_window', 'week', 'Поиск: период day или week'],
@@ -315,6 +317,7 @@ function onOpen() {
     .addItem('▶️ Запустить сбор сейчас', 'dailyPlan')
     .addItem('🔄 Забрать готовые результаты', 'tick')
     .addItem('🐙 Обновить GitHub', 'githubNow')
+    .addItem('🧹 Очистить GitHub и собрать заново', 'githubReset')
     .addItem('📊 Обновить сводку', 'refreshSummary')
     .addSeparator()
     .addItem('🔑 Сменить ключ Apify', 'askToken')
@@ -1031,6 +1034,24 @@ function githubNow() {
   refreshSummary();
 }
 
+// Накрутка звёзд: 0 форков, почти пустой репозиторий, шаблонные описания
+function githubSpam_(repo, p) {
+  return (repo.forks_count || 0) < p.github_min_forks || (repo.size || 0) < p.github_min_size_kb ||
+    /community[- ](driven|powered|built)|serves as a windows/i.test(repo.description || '');
+}
+
+/** Убрать все строки GitHub из «Аномалий» и вкладки GitHub, затем собрать заново. */
+function githubReset() {
+  ensureStructure_();
+  const keep = rows_(T.ANOM).filter(r => r[F['площадка']] !== 'GitHub');
+  const an = sheet_(T.ANOM);
+  if (an.getLastRow() > 1) an.getRange(2, 1, an.getLastRow() - 1, FEED.length).clearContent();
+  rewriteRows_(an, keep);
+  const gh = sheet_(T.GITHUB);
+  if (gh.getLastRow() > 1) gh.getRange(2, 1, gh.getLastRow() - 1, FEED.length).clearContent();
+  githubNow();
+}
+
 function runGithub_(p) {
   const qs = String(p.github_queries || '').split(',').map(s => s.trim()).filter(Boolean);
   if (!qs.length) return;
@@ -1044,6 +1065,7 @@ function runGithub_(p) {
   const known = anomKeys_();
   const hits = [];
   let got = 0;
+  let spam = 0;
   const errors = [];
   qs.forEach(q => {
     let res;
@@ -1056,6 +1078,7 @@ function runGithub_(p) {
     } catch (e) { errors.push(q + ': ' + e.message); return; }
     (res.items || []).forEach(repo => {
       got++;
+      if (githubSpam_(repo, p)) { spam++; return; }
       const id = String(repo.id);
       let row = index[id];
       if (!row) {
@@ -1093,7 +1116,8 @@ function runGithub_(p) {
   sortDesc_(T.GITHUB, ['× нормы']);
   pushAnomalies_(hits);
   log_([[now, 'github', 'GitHub', qs.join(', ').slice(0, 200), got, added.length, hits.length, 0,
-    errors.length ? 'ошибки: ' + errors.join('; ').slice(0, 300) : 'ок']]);
+    (errors.length ? 'ошибки: ' + errors.join('; ').slice(0, 250) : 'ок') +
+    (spam ? '; отсеяно накрученных/пустых: ' + spam : '')]]);
 }
 
 // ===================== СВОДКА =====================
