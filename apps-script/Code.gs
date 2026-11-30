@@ -92,6 +92,7 @@ const DEFAULT_PARAMS = [
   ['min_likes', 200, 'Минимум лайков для «ЗАЛЕТЕЛО» (Instagram, Threads считаются по лайкам)'],
   ['min_reddit_score', 50, 'Минимум апвоутов для Reddit'],
   ['translate', 'да', 'Переводить суть постов на русский (да/нет)'],
+  ['active_geos', 'TR,DACH,ES,BR,GLOBAL', 'Гео в работе через запятую. Доноры и запросы других гео пропускаются (например, KZ выключен)'],
   ['github_queries', 'crypto casino, sports betting, betting bot, casino, telegram casino, crypto airdrop, pump.fun, polymarket',
     'GitHub: темы для поиска новых репозиториев через запятую (пусто — выключить)'],
   ['github_days', 14, 'GitHub: смотрим репозитории, созданные за последние N дней'],
@@ -113,9 +114,6 @@ const DEFAULT_QUERIES = [
   ['TR', 'tr', 'Беттинг', 'bahis, bahis siteleri'], ['TR', 'tr', 'Казино', 'casino, slot oyunları'],
   ['TR', 'tr', 'Ставки на спорт', 'iddaa, maç tahminleri'], ['TR', 'tr', 'Крипта', 'kripto para, bitcoin'],
   ['TR', 'tr', 'Крипто-казино', 'kripto casino'],
-  ['KZ', 'ru', 'Беттинг', 'букмекер, ставки'], ['KZ', 'ru', 'Казино', 'казино, слоты'],
-  ['KZ', 'ru', 'Ставки на спорт', 'ставки на спорт, прогнозы на футбол'],
-  ['KZ', 'ru', 'Крипта', 'криптовалюта, крипта'], ['KZ', 'ru', 'Крипто-казино', 'крипто казино'],
   ['DACH', 'de', 'Беттинг', 'wetten, buchmacher'], ['DACH', 'de', 'Казино', 'online casino, spielautomaten'],
   ['DACH', 'de', 'Ставки на спорт', 'sportwetten, wett tipps'], ['DACH', 'de', 'Крипта', 'krypto, bitcoin kaufen'],
   ['DACH', 'de', 'Крипто-казино', 'krypto casino'],
@@ -131,8 +129,6 @@ const DEFAULT_QUERIES = [
 const DONOR_SEED = [
   ["tiktok", "parodiailesi", "TR", "Ставки на спорт", "скетчи про iddaa"],
   ["tiktok", "traderemredere", "TR", "Крипта", ""],
-  ["tiktok", "aidafromkzz", "KZ", "Казино", "блог из казино"],
-  ["tiktok", "cryptoniyofficial", "KZ", "Крипто-казино", "мемы крипта/казик"],
   ["tiktok", "sportwettensheriff", "DACH", "Ставки на спорт", "истории про ставки"],
   ["tiktok", "kemocion", "ES", "Казино", ""],
   ["tiktok", "ejavieralonso", "ES", "Казино", ""],
@@ -151,8 +147,6 @@ const DONOR_SEED = [
   ["youtube", "AugustoBackes", "BR", "Крипта", ""],
   ["youtube", "emirusahin", "TR", "Крипта", ""],
   ["youtube", "uzmancoin", "TR", "Крипта", ""],
-  ["youtube", "zCaxap", "KZ", "Крипто-казино", "стримы Stake"],
-  ["youtube", "dodepov", "KZ", "Казино", ""],
   ["youtube", "ykollektiv", "DACH", "Беттинг", "документалки"],
   ["youtube", "LadyLuckHQ", "GLOBAL", "Казино", "англ., тренды слотов"],
   ["youtube", "bcproductionvideos", "GLOBAL", "Крипто-казино", "англ., разборы"],
@@ -180,7 +174,6 @@ const DONOR_SEED = [
   ["reddit", "farialimabets", "BR", "Беттинг", ""],
   ["reddit", "futebol", "BR", "Ставки на спорт", ""],
   ["reddit", "wallstreetbetsGER", "DACH", "Крипта", ""],
-  ["reddit", "KafkaBTC", "KZ", "Крипта", "рус."],
   ["reddit", "fulbo", "ES", "Ставки на спорт", "Латам"]
 ];
 
@@ -522,6 +515,8 @@ function params_() {
     .filter(s => P[s]);
   p.date_window = String(p.date_window).trim() === 'day' ? 'day' : 'week';
   p.translate = yes_(p.translate);
+  p.active_geos = String(p.active_geos || '').split(',').map(g => g.trim().toUpperCase()).filter(Boolean);
+  p.geoOn = g => !p.active_geos.length || p.active_geos.indexOf(String(g).trim().toUpperCase()) >= 0;
   return p;
 }
 
@@ -675,7 +670,7 @@ function planDonors_(p, budget) {
     const key = r[F['площадка']] + '|' + lc_(r[F['донор']]);
     counts[key] = (counts[key] || 0) + 1;
   }));
-  const ds = donors_().filter(d => d.active);
+  const ds = donors_().filter(d => d.active && p.geoOn(d['Гео']));
   const t = d => (d['Последняя проверка'] ? new Date(d['Последняя проверка']).getTime() : 0);
   ds.sort((a, b) => t(a) - t(b));
   const groups = {};
@@ -702,7 +697,8 @@ function planDonors_(p, budget) {
 
 function planSearch_(p, budget) {
   const jobs = [];
-  queries_().forEach(q => p.search_platforms.forEach(pk => jobs.push({q: q, platform: pk})));
+  queries_().filter(q => p.geoOn(q.geo))
+    .forEach(q => p.search_platforms.forEach(pk => jobs.push({q: q, platform: pk})));
   if (!jobs.length || budget <= 0) return [];
   // стабильное перемешивание: каждый день новая порция из разных гео и соцсетей
   let seed = 42;
