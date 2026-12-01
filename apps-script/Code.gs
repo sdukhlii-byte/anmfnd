@@ -121,13 +121,13 @@ const DEFAULT_PARAMS = [
   ['postiz_mode', 'draft', 'Postiz: draft — класть черновиками (проверка), schedule — ставить в расписание на время «Когда»'],
   ['postiz_max_per_run', 20, 'Postiz: сколько публикаций отправлять за один запуск (лимит API ~90 в час)'],
   ['gen_enabled', 'да', 'Генератор: каждый день сам писать публикации для каналов (да/нет)'],
-  ['gen_posts_per_channel', 1, 'Генератор: сколько публикаций в день на один канал'],
-  ['gen_publish_time', '20:30', 'Генератор: время публикации по местному времени гео канала (ЧЧ:ММ)'],
+  ['gen_posts_per_channel', 3, 'Генератор: максимум публикаций в сутки на канал (не больше числа слотов во времени публикации)'],
+  ['gen_publish_time', '13:00, 17:30, 20:30', 'Генератор: слоты публикации по местному времени гео канала, через запятую'],
   ['gen_candidates', 25, 'Генератор: сколько свежих трендов показывать модели на один канал'],
   ['gen_effort', 'medium', 'Генератор: глубина размышлений модели — low, medium или high'],
   ['claude_model', 'claude-opus-5-5', 'Генератор: модель Claude'],
   ['x_max_chars', 280, 'X: лимит символов в одном твите (280 — обычный аккаунт; у Premium больше, но для тредов держим 280)'],
-  ['x_publish_time', '', 'X: время публикации по местному времени гео (ЧЧ:ММ). Пусто — как gen_publish_time'],
+  ['x_publish_time', '', 'X: слоты публикации для X через запятую (например 9:30, 14:00, 21:00). Пусто — как gen_publish_time'],
 ];
 
 const DEFAULT_QUERIES = [
@@ -835,7 +835,7 @@ function tick() {
     saveState_(st);
     if (done) refreshSummary();
     if (done) {
-      PropertiesService.getScriptProperties().setProperty('COLLECT_DONE', new Date().toISOString().slice(0, 10));
+      PropertiesService.getScriptProperties().setProperty('COLLECT_DONE', todayStr_());
       try { generateQueue_(false); } catch (e) {
         log_([[new Date(), 'генератор', '', '', 0, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
       }
@@ -1684,7 +1684,7 @@ const GEN_OVERRIDES = [
   '6. Первый ответ автора кладёшь в author_reply — он уйдёт последним постом цепочки. Он тоже без плейсхолдеров и обещаний.',
   '7. Площадку и её лимиты задаёт поле platform_rules в запросе — они важнее общих правил о длине и формате из скилла.',
   '',
-  '8. Время: publish_at_local — когда пост выйдет. Не подавай прошедшее событие как будущее или сегодняшнее («esta noche», «a la 01:30»), если оно случится раньше publish_at_local. Итога в данных нет — бери угол без привязки ко времени матча или skip.',
+  '8. Время: publish_slots_local — когда выйдут посты (1-й item — в 1-й слот и т.д.). Не подавай прошедшее событие как будущее или сегодняшнее («esta noche», «a la 01:30»), если оно случится раньше времени слота. Итога в данных нет — бери угол без привязки ко времени матча или skip. Посты одного канала в разные слоты — на разные темы и разных типов.',
   '9. Ниша: тема должна относиться к тематике канала (channel.brief) или к беттингу, спорту, казино, крипте. Бытовая тема донора без связи с нишей (соседи, полиция, еда) — только если ты переводишь её в нишу по смыслу; иначе skip.',
   '10. Разнообразие сети: other_channels_today — что уже написали другие каналы этого гео сегодня. Не бери ту же тему, тот же источник и тот же угол; не повторяй их тип поста, формулу хука и финальную фразу («Una palabra 👇», «Yo voto…»). Сеть не должна выглядеть как один автор.',
   '11. Тип поста меняй: смотри recent_types_of_channel и не бери тип, который был в 2 последних постах канала. В X пост-вовлечение «выбор А/Б» — не чаще 1 из 3 постов; чередуй с тредом-разбором, горячим тейком, инсайдом, цифрой дня.',
@@ -1769,6 +1769,17 @@ function claude_(p, userText) {
   return JSON.parse(text);
 }
 
+/** Сегодняшняя дата в часовом поясе проекта Apps Script. */
+function todayStr_() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+/** «13:00, 17:30, 20:30» → ['13:00', '17:30', '20:30'] */
+function slotTimes_(v) {
+  const out = String(v || '').split(/[,;\s]+/).map(t => t.trim()).filter(t => /^\d{1,2}:\d{2}$/.test(t));
+  return out.length ? out : ['20:30'];
+}
+
 /** Длина по правилам X: эмодзи и CJK считаются за 2 символа. */
 function weightedLen_(t) {
   let n = 0;
@@ -1849,8 +1860,8 @@ function generateQueue_(manual) {
   const p = params_();
   if (!manual && !yes_(p.gen_enabled)) return 0;
   const props = PropertiesService.getScriptProperties();
-  const today = new Date().toISOString().slice(0, 10);
-  if (!manual && props.getProperty('GEN_DATE') === today) return 0;  // раз в день
+  const today = todayStr_();
+  if (!manual && props.getProperty('GEN_DATE') === today) return 0;  // авто — раз в день
   if (!manual && props.getProperty('COLLECT_DONE') !== today) return 0;  // только после сегодняшнего сбора
   if (!props.getProperty('CLAUDE_KEY')) {
     if (manual) throw new Error('Нет ключа Claude: меню «🔥 Аномалии» → «✍️ Claude: ключ»');
@@ -1874,16 +1885,19 @@ function generateQueue_(manual) {
     const mine = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0])).slice(-10);
     const recent = mine.map(r => String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0]);
     const recentTypes = mine.map(r => String(r[C('Ответ')]).split(' · ')[0]).filter(t => /^(thread|story|engagement)$/.test(t));
-    // Сколько постов этому каналу уже стоит на тот же день (по местному времени гео)
+    // Свободные слоты на ближайшие сутки: время из параметров, где у канала ещё нет живого поста
+    // (живой = «▶ к отправке» или «✅ в Postiz»; «стоп», «ошибка» и удалённые строки слот не занимают)
     const tz = GEO_TZ[geo] || 'Etc/UTC';
-    const target = publishAt_(geo, pubTime, 0);
-    const dayOf = d => Utilities.formatDate(d, tz, 'yyyy-MM-dd');
-    const already = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0]) &&
-      r[C('Когда')] instanceof Date && dayOf(r[C('Когда')]) === dayOf(target)).length;
-    const n = Math.max(1, Math.floor(p.gen_posts_per_channel)) - already;
+    const live = r => [QSTAT.TODO, QSTAT.SENT].indexOf(String(r[C('Статус')]).trim()) >= 0;
+    const mineLive = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0]) && live(r) &&
+      r[C('Когда')] instanceof Date);
+    const free = slotTimes_(pubTime).map(t => publishAt_(geo, t, idx * 10))
+      .filter(at => !mineLive.some(r => Math.abs(r[C('Когда')] - at) < 60 * 60e3))
+      .sort((a, b) => a - b);
+    const n = Math.min(Math.max(1, Math.floor(p.gen_posts_per_channel)), free.length);
     if (n <= 0) {
       log_([[new Date(), 'генератор', fmt.name, ch[1], 0, 0, 0, 0,
-        'пропуск: на ' + dayOf(target) + ' уже стоит постов: ' + already]]);
+        'пропуск: все слоты на ближайшие сутки заняты (' + slotTimes_(pubTime).join(', ') + ')']]);
       return;
     }
     const topics = channelTopics_(ch[8]);
@@ -1899,7 +1913,7 @@ function generateQueue_(manual) {
         mask: ch[6] || 'нейтральный голос', brief: String(ch[8] || '').trim() || 'беттинг, спорт, казино, крипта'},
       platform_rules: fmt.rules.replace('{MAX}', fmt.maxChars(p)),
       today: today,
-      publish_at_local: Utilities.formatDate(target, tz, 'yyyy-MM-dd HH:mm'),
+      publish_slots_local: free.slice(0, n).map(d => Utilities.formatDate(d, tz, 'yyyy-MM-dd HH:mm')),
       recent_posts_of_channel: recent,
       recent_types_of_channel: recentTypes,
       other_channels_today: othersToday_(geo, String(ch[0]), qsh, C),
@@ -1926,7 +1940,7 @@ function generateQueue_(manual) {
         : !src ? 'источник не из списка кандидатов' : '';
       if (bad) { notes.push('отбраковано: ' + bad); return; }
       used.add(src.id);
-      rows.push([new Date(), publishAt_(geo, pubTime, idx * 10 + (k + already) * 90), String(ch[0]), ch[1], geo,
+      rows.push([new Date(), free[rows.length], String(ch[0]), ch[1], geo,
         posts.join('\n---\n'), QSTAT.TODO, '', it.post_type + ' · ' + it.hook_trigger + ' · ' + it.main_action +
         ' · RU: ' + it.ru_check,
         src.id + ' · ' + src.url]);
@@ -1938,8 +1952,8 @@ function generateQueue_(manual) {
   });
   if (unfinished) {
     log_([[new Date(), 'генератор', '', '', 0, total, 0, 0, 'не успел за один запуск — продолжу через 10 минут']]);
-  } else {
-    props.setProperty('GEN_DATE', today);
+  } else if (!manual) {
+    props.setProperty('GEN_DATE', today);  // ручной запуск не отменяет сегодняшний автоматический
   }
   return total;
 }
