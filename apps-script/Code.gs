@@ -1753,7 +1753,17 @@ function publishAt_(geo, hhmm, shiftMin) {
 }
 
 /** Собрать свежих кандидатов для гео: «Аномалии» + сигналы во вкладках площадок за 3 дня. */
-function candidatesFor_(geo, used, limit) {
+/** Темы канала из «Заметки»: «UFC», «Dota 2, киберспорт». Пусто — без фильтра по теме. */
+function channelTopics_(note) {
+  return String(note || '').split(/[,;\n]/).map(t => t.trim().toLowerCase()).filter(Boolean);
+}
+function topicMatch_(topics, candTopic) {
+  if (!topics.length) return true;
+  const c = String(candTopic || '').toLowerCase();
+  return topics.some(t => c && (c.indexOf(t) >= 0 || t.indexOf(c) >= 0));
+}
+
+function candidatesFor_(geo, used, limit, topics) {
   const since = new Date(Date.now() - 3 * 864e5);
   const seen = new Set();
   const out = [];
@@ -1766,6 +1776,7 @@ function candidatesFor_(geo, used, limit) {
     if (seen.has(key) || used.has(key)) return;
     if (r[F['источник']] === 'донор' && off.has(r[F['площадка']] + '|' + lc_(r[F['донор']]))) return;
     if (r[F['статус']] === STATUSES[3]) return;  // «⏭ Пропуск» в «Аномалиях»
+    if (!topicMatch_(topics || [], r[F['тематика']])) return;  // только тематика канала
     const g = String(r[F['гео']]).toUpperCase();
     if (g !== geo && g !== 'GLOBAL') return;
     if (new Date(r[F['дата']]) < since && new Date(r[F['обновлено']]) < since) return;
@@ -1838,9 +1849,11 @@ function generateQueue_(manual) {
         'пропуск: на ' + dayOf(target) + ' уже стоит постов: ' + already]]);
       return;
     }
-    const cands = candidatesFor_(geo, used, p.gen_candidates);
+    const topics = channelTopics_(ch[8]);
+    const cands = candidatesFor_(geo, used, p.gen_candidates, topics);
     if (!cands.length) {
-      log_([[new Date(), 'генератор', fmt.name, ch[1], 0, 0, 0, 0, 'пропуск: нет свежих трендов для ' + geo]]);
+      log_([[new Date(), 'генератор', fmt.name, ch[1], 0, 0, 0, 0, 'пропуск: нет свежих трендов для ' + geo +
+        (topics.length ? ' по тематике «' + topics.join(', ') + '» — добавьте доноров с такой тематикой в «👥 Доноры»' : '')]]);
       return;
     }
     const req = {
