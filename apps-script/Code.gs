@@ -1766,12 +1766,23 @@ function generateQueue_(manual) {
     const geo = String(ch[5]).trim().toUpperCase();
     const recent = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0])).slice(-10)
       .map(r => String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0]);
+    // Сколько постов этому каналу уже стоит на тот же день (по местному времени гео)
+    const tz = GEO_TZ[geo] || 'Etc/UTC';
+    const target = publishAt_(geo, p.gen_publish_time, 0);
+    const dayOf = d => Utilities.formatDate(d, tz, 'yyyy-MM-dd');
+    const already = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0]) &&
+      r[C('Когда')] instanceof Date && dayOf(r[C('Когда')]) === dayOf(target)).length;
+    const n = Math.max(1, Math.floor(p.gen_posts_per_channel)) - already;
+    if (n <= 0) {
+      log_([[new Date(), 'генератор', 'Threads', ch[1], 0, 0, 0, 0,
+        'пропуск: на ' + dayOf(target) + ' уже стоит постов: ' + already]]);
+      return;
+    }
     const cands = candidatesFor_(geo, used, p.gen_candidates);
     if (!cands.length) {
       log_([[new Date(), 'генератор', 'Threads', ch[1], 0, 0, 0, 0, 'пропуск: нет свежих трендов для ' + geo]]);
       return;
     }
-    const n = Math.max(1, Math.floor(p.gen_posts_per_channel));
     const req = {
       task: 'Выбери до ' + n + ' лучших единиц контента для этого канала и напиши посты. Каждую — из отдельного кандидата.',
       channel: {name: ch[1], profile: ch[3], geo: geo, language: GEO_LANG[geo], mask: ch[6] || 'нейтральный голос'},
@@ -1800,7 +1811,7 @@ function generateQueue_(manual) {
         : !src ? 'источник не из списка кандидатов' : '';
       if (bad) { notes.push('отбраковано: ' + bad); return; }
       used.add(src.id);
-      rows.push([new Date(), publishAt_(geo, p.gen_publish_time, idx * 10 + k * 90), String(ch[0]), ch[1], geo,
+      rows.push([new Date(), publishAt_(geo, p.gen_publish_time, idx * 10 + (k + already) * 90), String(ch[0]), ch[1], geo,
         posts.join('\n---\n'), QSTAT.TODO, '', it.post_type + ' · ' + it.hook_trigger + ' · ' + it.main_action +
         ' · RU: ' + it.ru_check,
         src.id + ' · ' + src.url]);
