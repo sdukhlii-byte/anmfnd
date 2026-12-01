@@ -1757,9 +1757,15 @@ function candidatesFor_(geo, used, limit) {
   const since = new Date(Date.now() - 3 * 864e5);
   const seen = new Set();
   const out = [];
+  // Выключенные доноры (галочка «Активно» снята) и гео вне active_geos — их посты не берём
+  const p = params_();
+  const off = new Set(donors_().filter(d => !d.active || !p.geoOn(d['Гео']))
+    .map(d => P[d.platform].name + '|' + lc_(d.handle)));
   const take = r => {
     const key = r[F['площадка']] + '|' + r[F.ID];
     if (seen.has(key) || used.has(key)) return;
+    if (r[F['источник']] === 'донор' && off.has(r[F['площадка']] + '|' + lc_(r[F['донор']]))) return;
+    if (r[F['статус']] === STATUSES[3]) return;  // «⏭ Пропуск» в «Аномалиях»
     const g = String(r[F['гео']]).toUpperCase();
     if (g !== geo && g !== 'GLOBAL') return;
     if (new Date(r[F['дата']]) < since && new Date(r[F['обновлено']]) < since) return;
