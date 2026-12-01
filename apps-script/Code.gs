@@ -126,6 +126,8 @@ const DEFAULT_PARAMS = [
   ['gen_candidates', 25, 'Генератор: сколько свежих трендов показывать модели на один канал'],
   ['gen_effort', 'medium', 'Генератор: глубина размышлений модели — low, medium или high'],
   ['claude_model', 'claude-opus-5-5', 'Генератор: модель Claude'],
+  ['x_max_chars', 280, 'X: лимит символов в одном твите (280 — обычный аккаунт; у Premium больше, но для тредов держим 280)'],
+  ['x_publish_time', '', 'X: время публикации по местному времени гео (ЧЧ:ММ). Пусто — как gen_publish_time'],
 ];
 
 const DEFAULT_QUERIES = [
@@ -1327,7 +1329,7 @@ function postizSendQueue_(manual) {
       posts: [{
         integration: {id: String(ch[0])},
         value: parts.map(t => ({content: t, image: []})),
-        settings: {__type: String(ch[2] || '').toLowerCase()},
+        settings: (GEN_FORMATS[String(ch[2] || '').toLowerCase()] || {settings: () => ({__type: String(ch[2] || '').toLowerCase()})}).settings(),
       }],
     };
     try {
@@ -1354,6 +1356,25 @@ function postizSendQueue_(manual) {
 const CLAUDE_URL = 'https://api.anthropic.com/v1/messages';
 const GEO_LANG = {TR: 'турецкий', DACH: 'немецкий', ES: 'испанский (Испания)',
   BR: 'португальский (Бразилия)', GLOBAL: 'английский'};
+// Форматы площадок, под которые пишет генератор. Ключ — «Площадка» из «📤 Каналы» (identifier в Postiz).
+const GEN_FORMATS = {
+  threads: {
+    name: 'Threads', maxPosts: 6, maxChars: () => 500,
+    settings: () => ({__type: 'threads'}),
+    rules: 'THREADS: 1–5 постов + ответ автора; каждый пост ≤ 450 символов. Живёт на репликах, репостах и сохранениях. ' +
+      'Типы: thread (польза во 2-м посте), story, engagement (один пост-вопрос).',
+  },
+  x: {
+    name: 'X', maxPosts: 8, maxChars: p => p.x_max_chars,
+    settings: () => ({__type: 'x', who_can_reply_post: 'everyone'}),
+    rules: 'X (Twitter): каждый твит — самостоятельная мысль ≤ {MAX} символов, считая эмодзи за 2 символа; ссылки не вставляй. ' +
+      'Первый твит-хук ≤ 200 символов, должен работать без треда. Типы: engagement — один твит-вопрос или вброс; ' +
+      'thread — 4–7 твитов, каждый продвигает мысль и оставляет повод читать дальше (можно нумеровать 1/ 2/ 3/), ' +
+      'последний — вывод + вопрос. Тон короче и резче, чем в Threads: без воды, без длинных абзацев, 0–1 хэштег, ' +
+      'максимум 1 эмодзи на твит. Цитатный стиль и холивар-вбросы в X работают лучше историй.',
+  },
+};
+
 const GEO_TZ = {TR: 'Europe/Istanbul', DACH: 'Europe/Berlin', ES: 'Europe/Madrid',
   BR: 'America/Sao_Paulo', GLOBAL: 'Etc/UTC'};
 
@@ -1622,13 +1643,14 @@ const GEN_OVERRIDES = [
   '4. Не выдумывай личный опыт и биографию («я 3 сезона смотрю…», «я поставил…»), если этого нет в данных. Пример в скилле с «Llevo 3 temporadas» — не повторять.',
   '5. Маски только взрослые: подросток, школьник, возраст до 18 — пиши голосом взрослого новичка.',
   '6. Первый ответ автора кладёшь в author_reply — он уйдёт последним постом цепочки. Он тоже без плейсхолдеров и обещаний.',
+  '7. Площадку и её лимиты задаёт поле platform_rules в запросе — они важнее общих правил о длине и формате из скилла.',
   '',
   'ОТБОР (тебе дают канал и свежие тренды доноров):',
   '- Бери то, что даст повод хотя бы для двух реакций: коммент, репост, сохранение. Тема у нескольких доноров сильнее одиночки; смотри × нормы и свежесть.',
   '- Тренд должен подходить гео канала. Не повторяй тему и формулу хука из recent_posts_of_channel.',
   '- Тему донора можно перевести в нашу нишу. Нет хорошего кандидата — skip с причиной.',
   '',
-  'ВЫВОД: только JSON по схеме. Хуки-варианты, лид и перевод из «Структуры ответа» скилла не нужны — нужен сразу готовый пост (posts: 1–5 частей, каждая ≤ 450 символов) по рекомендуемому хуку, прошедший самопроверку скилла на 4+ по всем пунктам.',
+  'ВЫВОД: только JSON по схеме. Хуки-варианты, лид и перевод из «Структуры ответа» скилла не нужны — нужен сразу готовый пост по рекомендуемому хуку в формате и лимитах из platform_rules, прошедший самопроверку скилла на 4+ по всем пунктам.',
 ].join('\n');
 
 const GEN_SYSTEM = PIARSHCHIK_SKILL + '\n\n' + GEN_OVERRIDES;
@@ -1703,6 +1725,13 @@ function claude_(p, userText) {
   return JSON.parse(text);
 }
 
+/** Длина по правилам X: эмодзи и CJK считаются за 2 символа. */
+function weightedLen_(t) {
+  let n = 0;
+  for (const ch of String(t)) n += /[\u1100-\uFFFF]/.test(ch) && !/[\u2000-\u206F\u00A0-\u024F]/.test(ch) || ch.codePointAt(0) > 0xFFFF ? 2 : 1;
+  return n;
+}
+
 /** Сегодняшнее (или завтрашнее, если время прошло) ЧЧ:ММ в часовом поясе гео + сдвиг в минутах. */
 function publishAt_(geo, hhmm, shiftMin) {
   const tz = GEO_TZ[geo] || 'Etc/UTC';
@@ -1760,32 +1789,37 @@ function generateQueue_(manual) {
   const queue = rows_(T.QUEUE);
   const used = new Set(queue.map(r => String(r[C('Источник')]).split(' · ')[0]));
   const channels = rows_(T.CHANNELS).filter(r => r[0] && r[4] !== 'да' && r[7] !== false &&
+    GEN_FORMATS[String(r[2]).trim().toLowerCase()] &&
     GEO_LANG[String(r[5]).trim().toUpperCase()] && p.geoOn(r[5]));
   let total = 0;
   channels.forEach((ch, idx) => {
     const geo = String(ch[5]).trim().toUpperCase();
+    const fmt = GEN_FORMATS[String(ch[2]).trim().toLowerCase()];
+    const pubTime = fmt.name === 'X' && String(p.x_publish_time).trim() ? p.x_publish_time : p.gen_publish_time;
     const recent = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0])).slice(-10)
       .map(r => String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0]);
     // Сколько постов этому каналу уже стоит на тот же день (по местному времени гео)
     const tz = GEO_TZ[geo] || 'Etc/UTC';
-    const target = publishAt_(geo, p.gen_publish_time, 0);
+    const target = publishAt_(geo, pubTime, 0);
     const dayOf = d => Utilities.formatDate(d, tz, 'yyyy-MM-dd');
     const already = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0]) &&
       r[C('Когда')] instanceof Date && dayOf(r[C('Когда')]) === dayOf(target)).length;
     const n = Math.max(1, Math.floor(p.gen_posts_per_channel)) - already;
     if (n <= 0) {
-      log_([[new Date(), 'генератор', 'Threads', ch[1], 0, 0, 0, 0,
+      log_([[new Date(), 'генератор', fmt.name, ch[1], 0, 0, 0, 0,
         'пропуск: на ' + dayOf(target) + ' уже стоит постов: ' + already]]);
       return;
     }
     const cands = candidatesFor_(geo, used, p.gen_candidates);
     if (!cands.length) {
-      log_([[new Date(), 'генератор', 'Threads', ch[1], 0, 0, 0, 0, 'пропуск: нет свежих трендов для ' + geo]]);
+      log_([[new Date(), 'генератор', fmt.name, ch[1], 0, 0, 0, 0, 'пропуск: нет свежих трендов для ' + geo]]);
       return;
     }
     const req = {
       task: 'Выбери до ' + n + ' лучших единиц контента для этого канала и напиши посты. Каждую — из отдельного кандидата.',
-      channel: {name: ch[1], profile: ch[3], geo: geo, language: GEO_LANG[geo], mask: ch[6] || 'нейтральный голос'},
+      channel: {name: ch[1], profile: ch[3], platform: fmt.name, geo: geo, language: GEO_LANG[geo],
+        mask: ch[6] || 'нейтральный голос'},
+      platform_rules: fmt.rules.replace('{MAX}', fmt.maxChars(p)),
       today: today,
       recent_posts_of_channel: recent,
       candidates: cands,
@@ -1794,7 +1828,7 @@ function generateQueue_(manual) {
     try {
       res = claude_(p, JSON.stringify(req));
     } catch (e) {
-      log_([[new Date(), 'генератор', 'Threads', ch[1], cands.length, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
+      log_([[new Date(), 'генератор', fmt.name, ch[1], cands.length, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
       return;
     }
     const rows = [];
@@ -1805,20 +1839,20 @@ function generateQueue_(manual) {
         .map(t => String(t).trim()).filter(Boolean);
       const src = cands.find(c => c.id === it.source_id);
       const bad = !posts.length ? 'пустой текст'
-        : posts.length > 6 ? 'больше 6 постов'
-        : posts.some(t => t.length > 500) ? 'пост длиннее 500 символов'
+        : posts.length > fmt.maxPosts ? 'больше ' + fmt.maxPosts + ' постов'
+        : posts.some(t => weightedLen_(t) > fmt.maxChars(p)) ? 'пост длиннее ' + fmt.maxChars(p) + ' символов'
         : posts.some(t => placeholderIn_(t)) ? 'плейсхолдер в тексте: «' + posts.map(placeholderIn_).filter(Boolean)[0] + '»'
         : !src ? 'источник не из списка кандидатов' : '';
       if (bad) { notes.push('отбраковано: ' + bad); return; }
       used.add(src.id);
-      rows.push([new Date(), publishAt_(geo, p.gen_publish_time, idx * 10 + (k + already) * 90), String(ch[0]), ch[1], geo,
+      rows.push([new Date(), publishAt_(geo, pubTime, idx * 10 + (k + already) * 90), String(ch[0]), ch[1], geo,
         posts.join('\n---\n'), QSTAT.TODO, '', it.post_type + ' · ' + it.hook_trigger + ' · ' + it.main_action +
         ' · RU: ' + it.ru_check,
         src.id + ' · ' + src.url]);
     });
     writeRows_(qsh, rows);
     total += rows.length;
-    log_([[new Date(), 'генератор', 'Threads', ch[1], cands.length, rows.length, 0, 0,
+    log_([[new Date(), 'генератор', fmt.name, ch[1], cands.length, rows.length, 0, 0,
       (rows.length ? 'в очереди: ' + rows.length : 'ничего не поставлено') + (notes.length ? '; ' + notes.join('; ').slice(0, 250) : '')]]);
   });
   props.setProperty('GEN_DATE', today);
