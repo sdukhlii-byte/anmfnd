@@ -341,7 +341,7 @@ function onOpen() {
     .addSeparator()
     .addItem('✍️ Claude: ключ', 'askClaudeKey')
     .addItem('✍️ Сгенерировать публикации сейчас', 'generateNow')
-    .addItem('🧹 Очистить очередь', 'clearQueue')
+    .addItem('🧹 Сбросить очередь сбора Apify', 'clearQueue')
     .addToUi();
 }
 
@@ -761,6 +761,7 @@ function tick() {
   try {
     const st = state_();
     if (!st.queue.length && !st.running.length && !st.finalize) {
+      try { generateQueue_(false); } catch (e) { /* продолжение генерации, если не успели */ }
       try { postizSendQueue_(); } catch (e) { /* залогируется при ручном запуске */ }
       return;
     }
@@ -797,6 +798,7 @@ function tick() {
     saveState_(st);
     if (done) refreshSummary();
     if (done) {
+      PropertiesService.getScriptProperties().setProperty('COLLECT_DONE', new Date().toISOString().slice(0, 10));
       try { generateQueue_(false); } catch (e) {
         log_([[new Date(), 'генератор', '', '', 0, 0, 0, 0, 'ошибка: ' + String(e.message || e).slice(0, 300)]]);
       }
@@ -1645,6 +1647,11 @@ const GEN_OVERRIDES = [
   '6. Первый ответ автора кладёшь в author_reply — он уйдёт последним постом цепочки. Он тоже без плейсхолдеров и обещаний.',
   '7. Площадку и её лимиты задаёт поле platform_rules в запросе — они важнее общих правил о длине и формате из скилла.',
   '',
+  '8. Время: publish_at_local — когда пост выйдет. Не подавай прошедшее событие как будущее или сегодняшнее («esta noche», «a la 01:30»), если оно случится раньше publish_at_local. Итога в данных нет — бери угол без привязки ко времени матча или skip.',
+  '9. Ниша: тема должна относиться к тематике канала (channel.brief) или к беттингу, спорту, казино, крипте. Бытовая тема донора без связи с нишей (соседи, полиция, еда) — только если ты переводишь её в нишу по смыслу; иначе skip.',
+  '10. Разнообразие сети: other_channels_today — что уже написали другие каналы этого гео сегодня. Не бери ту же тему, тот же источник и тот же угол; не повторяй их тип поста, формулу хука и финальную фразу («Una palabra 👇», «Yo voto…»). Сеть не должна выглядеть как один автор.',
+  '11. Тип поста меняй: смотри recent_types_of_channel и не бери тип, который был в 2 последних постах канала. В X пост-вовлечение «выбор А/Б» — не чаще 1 из 3 постов; чередуй с тредом-разбором, горячим тейком, инсайдом, цифрой дня.',
+  '',
   'ОТБОР (тебе дают канал и свежие тренды доноров):',
   '- Бери то, что даст повод хотя бы для двух реакций: коммент, репост, сохранение. Тема у нескольких доноров сильнее одиночки; смотри × нормы и свежесть.',
   '- Тренд должен подходить гео канала. Не повторяй тему и формулу хука из recent_posts_of_channel.',
@@ -1773,6 +1780,16 @@ function candidatesFor_(geo, used, limit) {
   return out.slice(0, limit);
 }
 
+/** Посты других каналов этого гео, поставленные за последние 24 часа: тип, хук, источник. */
+function othersToday_(geo, selfId, qsh, C) {
+  const since = new Date(Date.now() - 864e5);
+  return rows_(T.QUEUE).filter(r => String(r[C('Гео')]).toUpperCase() === geo &&
+    String(r[C('Канал ID')]) !== selfId && new Date(r[C('Создано')]) >= since)
+    .map(r => ({channel: r[C('Канал')], type: String(r[C('Ответ')]).split(' · ')[0],
+      hook: String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0].slice(0, 160),
+      source: String(r[C('Источник')]).split(' · ')[0]})).slice(-15);
+}
+
 /** Написать публикации для всех активных каналов и поставить их в «🗓 Публикации». */
 function generateQueue_(manual) {
   const p = params_();
@@ -1780,6 +1797,7 @@ function generateQueue_(manual) {
   const props = PropertiesService.getScriptProperties();
   const today = new Date().toISOString().slice(0, 10);
   if (!manual && props.getProperty('GEN_DATE') === today) return 0;  // раз в день
+  if (!manual && props.getProperty('COLLECT_DONE') !== today) return 0;  // только после сегодняшнего сбора
   if (!props.getProperty('CLAUDE_KEY')) {
     if (manual) throw new Error('Нет ключа Claude: меню «🔥 Аномалии» → «✍️ Claude: ключ»');
     return 0;
@@ -1792,12 +1810,16 @@ function generateQueue_(manual) {
     GEN_FORMATS[String(r[2]).trim().toLowerCase()] &&
     GEO_LANG[String(r[5]).trim().toUpperCase()] && p.geoOn(r[5]));
   let total = 0;
+  const started = Date.now();
+  let unfinished = false;
   channels.forEach((ch, idx) => {
+    if (Date.now() - started > 4.5 * 60e3) { unfinished = true; return; }  // лимит Apps Script — 6 минут
     const geo = String(ch[5]).trim().toUpperCase();
     const fmt = GEN_FORMATS[String(ch[2]).trim().toLowerCase()];
     const pubTime = fmt.name === 'X' && String(p.x_publish_time).trim() ? p.x_publish_time : p.gen_publish_time;
-    const recent = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0])).slice(-10)
-      .map(r => String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0]);
+    const mine = queue.filter(r => String(r[C('Канал ID')]) === String(ch[0])).slice(-10);
+    const recent = mine.map(r => String(r[C('Текст (посты треда через строку ---)')]).split('\n')[0]);
+    const recentTypes = mine.map(r => String(r[C('Ответ')]).split(' · ')[0]).filter(t => /^(thread|story|engagement)$/.test(t));
     // Сколько постов этому каналу уже стоит на тот же день (по местному времени гео)
     const tz = GEO_TZ[geo] || 'Etc/UTC';
     const target = publishAt_(geo, pubTime, 0);
@@ -1818,10 +1840,13 @@ function generateQueue_(manual) {
     const req = {
       task: 'Выбери до ' + n + ' лучших единиц контента для этого канала и напиши посты. Каждую — из отдельного кандидата.',
       channel: {name: ch[1], profile: ch[3], platform: fmt.name, geo: geo, language: GEO_LANG[geo],
-        mask: ch[6] || 'нейтральный голос'},
+        mask: ch[6] || 'нейтральный голос', brief: String(ch[8] || '').trim() || 'беттинг, спорт, казино, крипта'},
       platform_rules: fmt.rules.replace('{MAX}', fmt.maxChars(p)),
       today: today,
+      publish_at_local: Utilities.formatDate(target, tz, 'yyyy-MM-dd HH:mm'),
       recent_posts_of_channel: recent,
+      recent_types_of_channel: recentTypes,
+      other_channels_today: othersToday_(geo, String(ch[0]), qsh, C),
       candidates: cands,
     };
     let res;
@@ -1855,6 +1880,10 @@ function generateQueue_(manual) {
     log_([[new Date(), 'генератор', fmt.name, ch[1], cands.length, rows.length, 0, 0,
       (rows.length ? 'в очереди: ' + rows.length : 'ничего не поставлено') + (notes.length ? '; ' + notes.join('; ').slice(0, 250) : '')]]);
   });
-  props.setProperty('GEN_DATE', today);
+  if (unfinished) {
+    log_([[new Date(), 'генератор', '', '', 0, total, 0, 0, 'не успел за один запуск — продолжу через 10 минут']]);
+  } else {
+    props.setProperty('GEN_DATE', today);
+  }
   return total;
 }
