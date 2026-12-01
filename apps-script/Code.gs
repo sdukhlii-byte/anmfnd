@@ -1276,8 +1276,21 @@ function postizSendQueue() {
   try { SpreadsheetApp.getUi().alert('Отправлено в Postiz: ' + n); } catch (e) { /* */ }
 }
 
-// Незаполненные места: [что-то], XX, многоточие-заглушка, «вставь»
-const PLACEHOLDER_RE = /\[[^\]\n]{1,40}\]|\bXX+\b|…\s*$|вставь|TODO/im;
+// Незаполненные места: [что-то], {{что-то}}, отдельное «XX», строка из одного «…», TODO, «вставь».
+// Без флага i: испанское/португальское «todo» и многоточие для интриги — не заглушки.
+const PLACEHOLDER_RE = /\[[^\]\n]{1,40}\]|\{\{[^}\n]*\}\}|(?:^|\s)XX+(?=\s|[.,!?]|$)|^\s*(?:…|\.\.\.)\s*$|\bTODO\b|вставь/m;
+function placeholderIn_(t) {
+  const re = new RegExp(PLACEHOLDER_RE.source, 'gm');
+  let m;
+  while ((m = re.exec(t))) {
+    const hit = m[0].trim();
+    // «século XX», «siglo XX», «XX. Jahrhundert» — это век, а не заглушка
+    if (/^XX+$/.test(hit) && (/(s[ée]culo|siglo)\s*$/i.test(t.slice(0, m.index + m[0].indexOf('X'))) ||
+        /^\.?\s*Jahrhundert/.test(t.slice(m.index + m[0].length)))) continue;
+    return hit;
+  }
+  return '';
+}
 
 /** Отправить строки «▶ к отправке» из «🗓 Публикации». Возвращает число отправленных. */
 function postizSendQueue_(manual) {
@@ -1303,7 +1316,8 @@ function postizSendQueue_(manual) {
     const parts = String(r[C('Текст (посты треда через строку ---)')]).split(/\n\s*---\s*\n/)
       .map(t => t.trim()).filter(Boolean);
     if (!parts.length) { fail('пустой текст'); continue; }
-    if (parts.some(t => PLACEHOLDER_RE.test(t))) { fail('в тексте плейсхолдер — не отправлено'); continue; }
+    const ph = parts.map(placeholderIn_).filter(Boolean)[0];
+    if (ph) { fail('в тексте плейсхолдер «' + ph + '» — не отправлено'); continue; }
     const when = r[C('Когда')] instanceof Date ? r[C('Когда')] : now;
     const body = {
       type: p.postiz_mode === 'schedule' ? (when > now ? 'schedule' : 'now') : 'draft',
@@ -1782,7 +1796,7 @@ function generateQueue_(manual) {
       const bad = !posts.length ? 'пустой текст'
         : posts.length > 6 ? 'больше 6 постов'
         : posts.some(t => t.length > 500) ? 'пост длиннее 500 символов'
-        : posts.some(t => PLACEHOLDER_RE.test(t)) ? 'плейсхолдер в тексте'
+        : posts.some(t => placeholderIn_(t)) ? 'плейсхолдер в тексте: «' + posts.map(placeholderIn_).filter(Boolean)[0] + '»'
         : !src ? 'источник не из списка кандидатов' : '';
       if (bad) { notes.push('отбраковано: ' + bad); return; }
       used.add(src.id);
