@@ -146,7 +146,7 @@ const DEFAULT_QUERIES = [
 ];
 
 // Стартовый список доноров: [соцсеть, аккаунт, гео, тематика, заметка]
-const DONOR_SEED = [
+const DONOR_SEED_BASE = [
   ["tiktok", "parodiailesi", "TR", "Ставки на спорт", "скетчи про iddaa"],
   ["tiktok", "traderemredere", "TR", "Крипта", ""],
   ["tiktok", "sportwettensheriff", "DACH", "Ставки на спорт", "истории про ставки"],
@@ -196,6 +196,42 @@ const DONOR_SEED = [
   ["reddit", "wallstreetbetsGER", "DACH", "Крипта", ""],
   ["reddit", "fulbo", "ES", "Ставки на спорт", "Латам"]
 ];
+
+// Пакет доноров под тематики X-аккаунтов: UFC, VALORANT, Dota 2, Футбол (ES)
+const DONOR_PACK_ES_TOPICS = [
+  ["youtube", "ufcespanol", "ES", "UFC", "UFC Español, официальный"],
+  ["tiktok", "ufcespanol", "ES", "UFC", "UFC Español, официальный"],
+  ["twitter", "UFCEspanol", "ES", "UFC", "UFC Español, официальный"],
+  ["twitter", "MMASINLIMITES", "ES", "UFC", "MMA-медиа"],
+  ["twitter", "KOlmeneroMMA", "ES", "UFC", "журналист MMA"],
+  ["twitter", "Infinity_MMA", "ES", "UFC", "разборы MMA"],
+  ["tiktok", "cesardiaaz", "ES", "UFC", "UFC по-испански"],
+  ["tiktok", "nanoestiloz", "ES", "UFC", "MMA español"],
+  ["tiktok", "horcus", "ES", "VALORANT", "стример, клипы"],
+  ["youtube", "Horcus", "ES", "VALORANT", "стример"],
+  ["tiktok", "viizzzm", "ES", "VALORANT", "стример, SoloQ"],
+  ["tiktok", "zerodax_fps", "ES", "VALORANT", "гайды и лайнапы"],
+  ["youtube", "mixwellVAL", "ES", "VALORANT", "Mixwell, про-игрок"],
+  ["youtube", "BlackValorantenEspaño", "ES", "VALORANT", "турниры SoloQ"],
+  ["twitter", "VALORANTes", "ES", "VALORANT", "официальный, Испания"],
+  ["twitter", "SirMaza", "ES", "VALORANT", "кастер, киберспорт"],
+  ["twitter", "BDERADIANTE", "ES", "VALORANT", "новости VALORANT"],
+  ["instagram", "esvalorant", "ES", "VALORANT", "официальный, Испания"],
+  ["youtube", "Smashdota", "ES", "Dota 2", "гайды и геймплей"],
+  ["youtube", "DarkDota2", "ES", "Dota 2", "патчи и новости"],
+  ["youtube", "CodiciaDota", "ES", "Dota 2", "гайды"],
+  ["tiktok", "atondota2", "ES", "Dota 2", "истории и факты Dota"],
+  ["twitter", "viciuslab", "ES", "Dota 2", "турниры, Испания"],
+  ["twitter", "3HuntLe0", "ES", "Dota 2", "ютубер Dota"],
+  ["twitter", "LaLiga", "ES", "Футбол", "официальный"],
+  ["youtube", "LaLiga", "ES", "Футбол", "официальный"],
+  ["tiktok", "laliga", "ES", "Футбол", "официальный"],
+  ["instagram", "laliga", "ES", "Футбол", "официальный"],
+  ["twitter", "mundodeportivo", "ES", "Футбол", "спортивная газета"],
+  ["twitter", "MPlusDeportes", "ES", "Футбол", "Movistar Plus Deportes"]
+];
+
+const DONOR_SEED = DONOR_SEED_BASE.concat(DONOR_PACK_ES_TOPICS);
 
 // ===================== СОЦСЕТИ =====================
 function num_(v) {
@@ -334,6 +370,7 @@ function onOpen() {
     .addItem('📊 Обновить сводку', 'refreshSummary')
     .addSeparator()
     .addItem('🔑 Сменить ключ Apify', 'askToken')
+    .addItem('👥 Добавить доноров: UFC, VALORANT, Dota 2, Футбол', 'addDonorPack')
     .addSeparator()
     .addItem('📤 Postiz: ключ', 'askPostizKey')
     .addItem('📤 Postiz: загрузить каналы', 'postizChannels')
@@ -1905,4 +1942,19 @@ function generateQueue_(manual) {
     props.setProperty('GEN_DATE', today);
   }
   return total;
+}
+
+/** Добавить в «👥 Доноры» пакет доноров под тематики, которых там ещё нет. */
+function addDonorPack() {
+  ensureStructure_();
+  const have = new Set(donors_().map(d => d.platform + '|' + lc_(d.handle)));
+  const rows = DONOR_PACK_ES_TOPICS.filter(([pl, h]) => !have.has(pl + '|' + lc_(h)))
+    .map(([pl, h, g, t, note]) => [pl, h, profileUrl_(pl, h), g, t, '', '', '', '', '', true, note || '']);
+  writeRows_(sheet_(T.DONORS), rows);
+  log_([[new Date(), 'доноры', '', 'пакет UFC/VALORANT/Dota 2/Футбол', DONOR_PACK_ES_TOPICS.length, rows.length, 0, 0,
+    'добавлено ' + rows.length]]);
+  try {
+    SpreadsheetApp.getUi().alert('Добавлено доноров: ' + rows.length +
+      '. Чтобы их проверяли каждый день, поднимите donor_daily_budget_usd до 0.8 в «⚙️ Параметры».');
+  } catch (e) { /* */ }
 }
